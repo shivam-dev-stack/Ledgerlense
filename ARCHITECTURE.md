@@ -1,0 +1,758 @@
+# LedgerLens — System Architecture
+
+> **Status:** This describes the target architecture. The repository has an initial FastAPI/Next.js foundation and health endpoint; financial services, database schema/migrations, and AI workflows are not implemented.
+
+## 1. Architecture Overview
+
+The MVP is planned as a modular monolith with supervised AI workflow orchestration.
+
+The target system combines deterministic financial processing with LLM-assisted investigation.
+
+### Architectural Principles
+
+1. Financial calculations must be deterministic.
+2. PostgreSQL is the source of truth.
+3. AI agents orchestrate and investigate; they do not own financial calculations.
+4. Every finding must have traceable evidence.
+5. Business logic must remain independent of LLM providers.
+6. Human review is required for significant financial conclusions.
+7. Components must be independently testable.
+
+### High-Level Architecture
+
+```mermaid
+flowchart TD
+    U[Business Operator]
+
+    subgraph Frontend
+        UI[Next.js Application]
+    end
+
+    subgraph Backend
+        API[FastAPI REST API]
+
+        ING[Document Ingestion]
+        EXT[Extraction Service]
+        NORM[Normalization Service]
+
+        FIN[Financial Engine]
+        REC[Reconciliation Service]
+        DET[Anomaly Detection]
+
+        AG[LangGraph Orchestration]
+        REP[Reporting Service]
+    end
+
+    subgraph AI
+        GEM[Google Gemini]
+    end
+
+    subgraph Storage
+        DB[(PostgreSQL)]
+        FS[Document Storage]
+    end
+
+    U --> UI
+    UI --> API
+
+    API --> ING
+    ING --> FS
+    ING --> EXT
+    EXT --> GEM
+    EXT --> NORM
+
+    NORM --> DB
+    FIN --> DB
+    REC --> FIN
+    DET --> FIN
+
+    API --> AG
+    AG --> REC
+    AG --> DET
+    AG --> GEM
+    AG --> REP
+
+    REP --> DB
+    API --> DB
+```
+
+---
+
+## 2. Technology Stack
+
+| Component | Technology |
+|---|---|
+| Frontend | Next.js |
+| Language | TypeScript |
+| UI | Tailwind CSS + shadcn/ui |
+| Backend | FastAPI |
+| Backend language | Python |
+| Database | PostgreSQL |
+| ORM | SQLAlchemy 2.x |
+| Migrations | Alembic |
+| LLM | Google Gemini |
+| Agent orchestration | LangGraph |
+| Validation | Pydantic v2 |
+| PDF processing | PyMuPDF |
+| OCR fallback | Optional Tesseract, if needed |
+| CSV processing | Python CSV; Pandas only if justified |
+| Testing | Pytest |
+| Containerization | Docker Compose |
+
+Redis and a background job worker can be introduced when asynchronous processing requires them. They are not mandatory for the initial implementation.
+
+---
+
+## 3. System Components
+
+### 3.1 Frontend Layer
+
+The frontend is responsible for user interaction.
+
+Responsibilities:
+
+- Document upload.
+- Document processing status.
+- Transaction overview.
+- Reconciliation results.
+- Investigation initiation.
+- Investigation progress.
+- Findings dashboard.
+- Evidence visualization.
+- Report presentation.
+
+The frontend communicates with FastAPI through REST APIs.
+
+The frontend must never perform authoritative financial calculations.
+
+### 3.2 API Layer
+
+The planned FastAPI layer provides the application's HTTP interface.
+
+Responsibilities:
+
+- Request validation.
+- File upload handling.
+- Investigation creation.
+- Service invocation.
+- Response serialization.
+- Error handling.
+- Processing status retrieval.
+
+API endpoints must remain thin.
+
+Business logic belongs in dedicated services.
+
+### 3.3 Document Ingestion Service
+
+Accepts:
+
+- Supplier invoice PDFs.
+- Bank statement CSV files.
+
+Processing steps:
+
+1. Validate file extension and actual file format.
+2. Enforce upload size limits.
+3. Calculate SHA-256 document hash.
+4. Store the original document.
+5. Create document database record.
+6. Identify document type.
+7. Trigger extraction.
+8. Record processing status.
+
+Document processing must be idempotent. Retrying an existing document or import must not create duplicate canonical records. Use a content hash to identify identical documents and a stable row identity within an import to prevent duplicate transaction rows. Do not rely on filenames or silently merge distinct imports.
+
+### 3.4 Extraction Service
+
+The planned service uses Gemini for structured financial data extraction.
+
+For PDF invoices, extract:
+
+- Supplier name.
+- Supplier GSTIN, when available.
+- Invoice number.
+- Invoice date.
+- Due date, when available.
+- Currency.
+- Subtotal.
+- Tax amount.
+- Total amount.
+- Line items.
+
+For bank statements, extract or parse:
+
+- Transaction date.
+- Description.
+- Reference number.
+- Debit amount.
+- Credit amount.
+- Balance, when available.
+
+CSV parsing should be deterministic whenever the statement format is supported. Gemini should not be used unnecessarily for straightforward CSV parsing.
+
+Validate all extraction outputs with Pydantic schemas before considering them for canonical records. Preserve the raw extraction result and relevant model metadata, including model identifier and extraction time, for audit and troubleshooting.
+
+Reject invalid outputs or mark ambiguous data for human review; do not silently accept it as canonical data.
+
+### 3.5 Normalization Service
+
+Converts extracted information into canonical financial records.
+
+Responsibilities:
+
+- Normalize vendor names.
+- Normalize invoice numbers.
+- Parse dates.
+- Normalize currencies.
+- Convert monetary values into Decimal.
+- Normalize transaction direction.
+- Detect missing required fields.
+- Validate business constraints.
+
+Original extracted values must remain available.
+
+Normalization must not silently modify source evidence.
+
+### 3.6 Financial Engine
+
+The financial engine contains deterministic business logic.
+
+It is independent of Gemini and LangGraph.
+
+Responsibilities:
+
+- Vendor matching.
+- Invoice matching.
+- Transaction matching.
+- Amount comparison.
+- Date-window comparison.
+- Partial payment allocation.
+- Split payment allocation.
+- Duplicate candidate generation.
+- Reversal and refund handling.
+
+All monetary operations use Python `Decimal`; AI-generated calculations are not authoritative. Preserve currency and use PostgreSQL `NUMERIC` for canonical monetary values, with precision appropriate to the currency and explicit rounding rules where needed.
+
+The financial engine must be testable independently.
+
+### 3.7 Reconciliation Service
+
+Coordinates invoice-to-bank transaction matching.
+
+Matching strategy:
+
+1. Exact transaction reference matching.
+2. Invoice number or reference matching.
+3. Vendor identity matching.
+4. Amount comparison.
+5. Date-window comparison.
+6. Candidate ranking for uncertain matches.
+
+Represent payment allocations as a many-to-many relationship: one invoice can be paid by multiple bank transactions, and one bank transaction can be allocated across multiple invoices. Store each allocation amount and currency explicitly. Apply allocation changes transactionally and validate them against source transaction amounts. Keep any unmatched or excess amount visible for investigation rather than silently discarding it.
+
+Represent debit/credit direction and refunds/reversals distinctly. Link a refund or reversal to its source transaction when known; do not treat it as an additional supplier payment or erase the original record.
+
+Matching scores are candidate-ranking signals, not proof of fraud or calibrated probabilities.
+
+### 3.8 Anomaly Detection Service
+
+Identifies potential financial irregularities.
+
+Initial anomaly categories:
+
+- DUPLICATE_INVOICE
+- DUPLICATE_PAYMENT
+- UNMATCHED_PAYMENT
+- AMOUNT_MISMATCH
+- PARTIAL_PAYMENT
+- SPLIT_PAYMENT
+
+The service generates candidate findings using deterministic rules. Findings are potential discrepancies, not fraud verdicts; identical amounts alone are insufficient evidence of duplicate payment.
+
+An anomaly candidate is not automatically a confirmed financial issue.
+
+---
+
+## 4. AI Agent Architecture
+
+The target design uses LangGraph for supervised workflow orchestration.
+
+Agents must use allowlisted tools with explicit schemas and structured inputs and outputs. They must not execute arbitrary SQL or modify canonical financial records.
+
+They must not independently perform authoritative financial calculations. Pydantic validation is required for model and agent outputs before use. Findings and reports must be grounded in stored, verified financial records.
+
+### 4.1 Supervisor Agent
+
+Responsibilities:
+
+- Understand user investigation requests.
+- Classify investigation intent.
+- Build bounded investigation plans.
+- Select appropriate investigation tools.
+- Route tasks to specialist agents.
+- Monitor workflow completion.
+
+Example request:
+
+"Can you check whether we have made duplicate supplier payments?"
+
+The supervisor creates an investigation plan that invokes reconciliation and duplicate payment investigation.
+
+### 4.2 Document Agent
+
+Responsibilities:
+
+- Review extraction results.
+- Identify missing information.
+- Flag inconsistent document fields.
+- Request additional processing or human review.
+
+It must not invent missing financial information.
+
+### 4.3 Reconciliation Agent
+
+Responsibilities:
+
+- Invoke reconciliation services.
+- Review candidate matches.
+- Identify unresolved invoice-payment relationships.
+- Return structured reconciliation results.
+
+The actual matching calculations are performed by deterministic Python services.
+
+### 4.4 Investigation Agent
+
+Responsibilities:
+
+- Investigate anomaly candidates.
+- Retrieve related invoices and transactions through allowlisted tools.
+- Compare supporting evidence.
+- Explain why a candidate was flagged.
+- Identify uncertainty and missing information.
+- Generate structured findings.
+
+It must not declare criminal intent or confirmed fraud.
+
+### 4.5 Reporting Agent
+
+Responsibilities:
+
+- Summarize verified findings.
+- Explain financial discrepancies.
+- Present supporting evidence.
+- Highlight unresolved questions.
+- Recommend human review.
+
+The reporting agent must only use verified investigation results.
+
+It must not introduce new financial claims.
+
+---
+
+## 5. Investigation Workflow
+
+### End-to-End Workflow
+
+```mermaid
+flowchart TD
+    A[User submits investigation request]
+    B[Supervisor Agent]
+    C[Classify investigation]
+    D[Run deterministic reconciliation]
+    E[Generate anomaly candidates]
+    F[Investigation Agent]
+    G[Retrieve source records]
+    H[Verify supporting evidence]
+    I{Evidence sufficient?}
+    J[Mark as inconclusive]
+    K[Create structured finding]
+    L[Reporting Agent]
+    M[Save investigation report]
+    N[Display findings to user]
+
+    A --> B --> C --> D --> E --> F
+    F --> G --> H --> I
+    I -->|No| J
+    I -->|Yes| K
+    J --> L
+    K --> L
+    L --> M --> N
+```
+
+### Workflow Constraints
+
+- Every investigation has a unique ID.
+- Agent outputs must be schema-validated.
+- Financial records are retrieved from PostgreSQL.
+- Tools are allowlisted.
+- All important workflow events are recorded.
+- Failed workflows must be recoverable.
+- Reports must reference stored findings and evidence.
+
+---
+
+## 6. LangGraph State Design
+
+The graph state should contain structured identifiers and intermediate results.
+
+Conceptual state:
+
+```python
+class InvestigationState(TypedDict):
+    investigation_id: str
+    user_query: str
+
+    investigation_type: str
+
+    invoice_ids: list[str]
+    transaction_ids: list[str]
+
+    reconciliation_results: list[dict]
+    anomaly_candidates: list[dict]
+
+    verified_findings: list[dict]
+    unresolved_questions: list[str]
+
+    report: dict | None
+    status: str
+```
+
+Do not put entire PDF files, large document contents, or unnecessary database objects into graph state.
+
+Use database IDs and retrieve source records through controlled tools.
+
+PostgreSQL remains authoritative. LangGraph checkpointing supports workflow recovery; it does not replace the application's audit records.
+
+---
+
+## 7. Data Architecture
+
+PostgreSQL is intended to store canonical financial data and investigation history.
+
+### Core Entities
+
+| Entity | Responsibility |
+|---|---|
+| documents | Uploaded source documents |
+| bank_imports | Bank statement import metadata |
+| document_extractions | Raw and normalized extraction results |
+| vendors | Supplier information |
+| invoices | Invoice header information |
+| invoice_items | Invoice line items |
+| bank_transactions | Bank transaction records |
+| payment_allocations | Invoice-to-payment relationships |
+| investigations | Investigation requests and status |
+| findings | Potential financial irregularities |
+| evidence | Supporting source references |
+| investigation_events | Investigation audit history |
+
+### Relationship Overview
+
+```mermaid
+erDiagram
+    DOCUMENTS ||--o{ INVOICES : contains
+    DOCUMENTS ||--o{ BANK_IMPORTS : contains
+    DOCUMENTS ||--o{ DOCUMENT_EXTRACTIONS : produces
+
+    VENDORS ||--o{ INVOICES : issues
+    VENDORS ||--o{ BANK_TRANSACTIONS : associated_with
+
+    INVOICES ||--o{ INVOICE_ITEMS : contains
+    INVOICES ||--o{ PAYMENT_ALLOCATIONS : receives
+
+    BANK_IMPORTS ||--o{ BANK_TRANSACTIONS : imports
+    BANK_TRANSACTIONS ||--o{ PAYMENT_ALLOCATIONS : allocated_to
+
+    INVESTIGATIONS ||--o{ FINDINGS : produces
+    FINDINGS ||--o{ EVIDENCE : supported_by
+    DOCUMENTS ||--o{ EVIDENCE : referenced_by
+    INVESTIGATIONS ||--o{ INVESTIGATION_EVENTS : records
+```
+
+### Data Integrity
+
+- Use `NUMERIC` for canonical monetary database columns and retain currency.
+- Preserve source document references.
+- Use foreign-key constraints.
+- Use unique constraints where appropriate.
+- Preserve raw extraction output.
+- Preserve extraction/model metadata and corrections without overwriting original extraction history.
+- Maintain investigation event history.
+- Record matching method and status.
+- Make imports idempotent using content hashes and stable import-row identities; retries must not create duplicate canonical records.
+- Apply related invoice, transaction, and payment-allocation writes in database transactions.
+- Keep transaction direction, refunds, and reversals distinguishable in canonical records.
+
+---
+
+## 8. Evidence Architecture
+
+Evidence is a first-class part of the system.
+
+A potential finding should reference existing records and source locations:
+
+- Finding ID.
+- Investigation ID.
+- Source document ID.
+- Invoice ID, when applicable.
+- Bank transaction ID, when applicable.
+- Page number or CSV row number.
+- Field name.
+- Extracted value.
+- Supporting explanation.
+
+Example:
+
+A potential duplicate payment finding may reference:
+
+- Supplier: ABC Industrial Supplies.
+- Invoice: INV-2026-001.
+- Invoice amount: INR 25,000.
+- First bank transaction: TXN-001.
+- Second bank transaction: TXN-045.
+- Both transactions are debit transactions.
+- Both payments appear associated with the same invoice.
+
+The system must investigate reversals, refunds, and legitimate repeated payments before presenting a duplicate payment candidate as a strong finding.
+
+Evidence must be retrievable and independently verifiable. Never invent document, invoice, transaction, page, or row references. Findings remain candidates until human review; reports must state uncertainty and must not describe a candidate as confirmed fraud.
+
+---
+
+## 9. Target API Contract
+
+All backend APIs use the `/api/v1` prefix.
+
+### Documents
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | /documents/upload | Upload a document |
+| GET | /documents | List documents |
+| GET | /documents/{id} | Get document details |
+| GET | /documents/{id}/status | Get processing status |
+
+### Bank Imports
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | /bank-imports | Create bank import |
+| GET | /bank-imports/{id} | Get import details |
+
+### Transactions
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | /transactions | List bank transactions |
+
+### Reconciliation
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | /reconciliations/run | Start reconciliation |
+| GET | /reconciliations/{id} | Get reconciliation status and results |
+
+### Investigations
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | /investigations | Create investigation |
+| GET | /investigations/{id} | Get investigation details |
+| POST | /investigations/{id}/messages | Submit follow-up request |
+
+### Findings
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | /findings | List findings |
+| GET | /findings/{id} | Get finding details |
+| POST | /findings/{id}/review | Review a finding |
+
+### Dashboard
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | /dashboard/summary | Get financial investigation summary |
+
+Long-running processing should return a job or investigation ID and expose status through a separate endpoint.
+
+---
+
+## 10. Document Storage
+
+Original documents must be stored separately from relational database records.
+
+Initial implementation:
+
+- Local filesystem storage.
+- Database stores document metadata and storage path.
+- SHA-256 hashes identify identical files.
+
+Future implementation may introduce S3-compatible object storage.
+
+Do not store large PDF binaries directly in PostgreSQL for the MVP.
+
+---
+
+## 11. Error Handling and Reliability
+
+Every major processing stage must have explicit status tracking.
+
+Suggested statuses:
+
+- PENDING
+- PROCESSING
+- COMPLETED
+- FAILED
+- NEEDS_REVIEW
+
+Handle:
+
+- Invalid documents.
+- Unsupported file formats.
+- OCR failures.
+- Gemini API errors.
+- Invalid structured outputs.
+- Database failures.
+- Reconciliation errors.
+- Agent workflow failures.
+- Report generation failures.
+
+Retries must not create duplicate financial records or duplicate payment allocations.
+
+Persist intermediate processing results where useful for recovery.
+
+---
+
+## 12. Security Architecture
+
+The hackathon MVP uses one seeded demo company and synthetic financial data.
+
+Security requirements:
+
+- Keep API keys in backend environment variables.
+- Validate uploaded files.
+- Enforce upload size limits.
+- Prevent path traversal.
+- Never execute uploaded content.
+- Never execute arbitrary SQL generated by an LLM.
+- Avoid exposing raw financial documents publicly.
+- Avoid logging unnecessary sensitive financial details.
+
+Authentication and multi-tenant isolation are future requirements before accepting real customer financial data in a public deployment.
+
+---
+
+## 13. Testing and Evaluation Architecture
+
+Evaluate the system using synthetic financial datasets with known ground truth.
+
+### Component Tests
+
+- Document validation.
+- PDF extraction schema validation.
+- CSV parsing.
+- Data normalization.
+- Monetary calculations.
+- Vendor matching.
+- Reconciliation.
+- Anomaly detection.
+- Evidence generation.
+
+### Integration Tests
+
+- PDF upload to extraction.
+- CSV upload to transaction storage.
+- Invoice-to-payment reconciliation.
+- Investigation workflow.
+- Evidence-backed report generation.
+
+### Evaluation Metrics
+
+- Extraction field accuracy.
+- Reconciliation precision and recall.
+- Duplicate payment detection precision and recall.
+- False-positive rate.
+- Evidence traceability.
+- Investigation completion rate.
+
+Do not optimize only for the number of anomalies detected. False positives matter, especially in financial investigations.
+
+---
+
+## 14. Deployment Architecture
+
+Initial deployment uses Docker Compose.
+
+Expected services:
+
+- Frontend.
+- Backend.
+- PostgreSQL.
+
+Gemini is accessed through its external API.
+
+A background worker and Redis may be added if processing requirements justify them.
+
+Development and deployment environments must use environment-based configuration.
+
+---
+
+## 15. Implementation Priorities
+
+Build in the following order:
+
+1. Repository and application foundation.
+2. PostgreSQL configuration and migrations.
+3. Document ingestion.
+4. PDF and CSV parsing.
+5. Gemini structured extraction.
+6. Data normalization.
+7. Financial reconciliation engine.
+8. Anomaly detection.
+9. Evidence generation.
+10. LangGraph orchestration.
+11. Investigation reporting.
+12. Frontend integration.
+13. Testing and evaluation.
+14. Deployment and demo preparation.
+
+Do not begin with autonomous agents.
+
+The financial data pipeline and deterministic engine must work first.
+
+---
+
+## 16. Architecture Decision Summary
+
+| Decision | Choice | Reason |
+|---|---|---|
+| Application architecture | Modular monolith | Faster development and simpler deployment |
+| Backend | FastAPI | Python ecosystem and async API support |
+| Frontend | Next.js | Modern interactive application |
+| Database | PostgreSQL | Relational financial data integrity |
+| ORM | SQLAlchemy | Explicit database modeling |
+| LLM | Gemini | Structured extraction and investigation |
+| Orchestration | LangGraph | Controlled multi-step workflows |
+| Financial logic | Deterministic Python | Reproducibility and correctness |
+| Document storage | Local filesystem initially | Simplicity for MVP |
+| Background processing | Optional worker | Avoid unnecessary infrastructure |
+| Vector database | Not required initially | Financial reconciliation is primarily relational |
+
+---
+
+## Final Architecture Principle
+
+LedgerLens must never confuse an AI-generated explanation with verified financial evidence.
+
+The system should be capable of explaining exactly:
+
+- What was detected.
+- Which records were compared.
+- Why a discrepancy was identified.
+- Which source documents support the finding.
+- What remains uncertain.
+- What requires human review.
+
+**Reliability, traceability, and financial correctness take priority over agent complexity.**

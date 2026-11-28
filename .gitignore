@@ -1,1 +1,18 @@
 .env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Node.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+
+# Local application data
+storage/
