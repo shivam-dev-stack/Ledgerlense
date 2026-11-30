@@ -4,7 +4,7 @@ LedgerLens is an AI-assisted financial investigation project for the Homingo Hac
 
 ## Current status
 
-Phase 1 foundation only: a FastAPI health endpoint, a minimal Next.js page, and a Docker Compose setup for the API and PostgreSQL. The API does not connect to the database yet. Financial logic, document processing, AI, authentication, and business features are not implemented.
+The Phase 1 application foundation and Phase 2 database infrastructure are in place: FastAPI, SQLAlchemy session management, Alembic with an empty initial migration, PostgreSQL health checks, and a minimal Next.js page. Domain models, financial logic, document processing, AI, authentication, and business features are not implemented.
 
 ## Local development
 
@@ -16,13 +16,33 @@ Requirements: Docker Compose, Node.js 20.9+, and Python 3.12+ (for running backe
    cp .env.example .env
    ```
 
-2. Start the API and PostgreSQL:
+2. Start PostgreSQL:
 
    ```bash
-   docker compose up --build
+   docker compose up -d postgres
    ```
 
-3. In another terminal, start the frontend:
+3. Install backend dependencies and apply migrations:
+
+   ```bash
+   cd backend
+   python -m venv .venv
+   source .venv/bin/activate
+   pip install -e ".[dev]"
+   alembic upgrade head
+   ```
+
+   On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`.
+
+4. Start the API from the `backend` directory:
+
+   ```bash
+   uvicorn app.main:app --reload
+   ```
+
+   Alternatively, from the repository root, `docker compose up --build` starts the API and PostgreSQL. Apply migrations in a second terminal with `docker compose exec backend alembic upgrade head`.
+
+5. In another terminal, start the frontend:
 
    ```bash
    cd frontend
@@ -30,20 +50,17 @@ Requirements: Docker Compose, Node.js 20.9+, and Python 3.12+ (for running backe
    npm run dev
    ```
 
-Open [http://localhost:3000](http://localhost:3000). The API documentation is at [http://localhost:8000/docs](http://localhost:8000/docs), and the health endpoint is `GET /api/v1/health`.
+Open [http://localhost:3000](http://localhost:3000). The API documentation is at [http://localhost:8000/docs](http://localhost:8000/docs). Check application liveness at `GET /health` and PostgreSQL connectivity at `GET /health/db`. The existing versioned endpoint `GET /api/v1/health` is retained.
 
-The `.env` values are local development placeholders only. Do not use them in a public or production deployment.
+The database health endpoint executes `SELECT 1`; it returns HTTP 503 with a generic message if the database cannot be reached. The `.env` values are local development placeholders only. Do not use them in a public or production deployment.
 
 ## Backend tests
 
 ```bash
 cd backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-pytest
+python -m pytest
 ```
 
-On Windows PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`.
+Database health tests use an isolated in-memory SQLite database and a simulated connection failure; they do not connect to PostgreSQL or use production data.
 
 Stop the containers with `docker compose down`. The named PostgreSQL volume is retained.

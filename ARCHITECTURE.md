@@ -1,6 +1,6 @@
 # LedgerLens — System Architecture
 
-> **Status:** This describes the target architecture. The repository has an initial FastAPI/Next.js foundation and health endpoint; financial services, database schema/migrations, and AI workflows are not implemented.
+> **Status:** This describes the target architecture. The repository has a FastAPI/Next.js foundation, SQLAlchemy session infrastructure, and an empty Alembic migration; financial services, domain schema, and AI workflows are not implemented.
 
 ## 1. Architecture Overview
 

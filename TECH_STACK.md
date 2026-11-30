@@ -1,6 +1,6 @@
 # LedgerLens — Technology Stack
 
-> **Status:** This is the selected target stack. Minimal backend and frontend scaffolds exist; database, document-processing, and AI integrations are not implemented.
+> **Status:** This is the selected target stack. Minimal backend/frontend scaffolds and SQLAlchemy/Alembic database infrastructure exist; domain schema, document-processing, and AI integrations are not implemented.
 
 ## 1. Overview
 

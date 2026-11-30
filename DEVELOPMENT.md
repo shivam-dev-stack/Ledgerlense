@@ -1,6 +1,6 @@
 # LedgerLens — Development Roadmap
 
-> **Status:** This is a proposed roadmap, not a report of completed work. The repository has the Phase 1 app scaffolds and a health endpoint; financial workflows, database models/migrations, and AI integrations remain unimplemented.
+> **Status:** This is a proposed roadmap, not a report of completed work. The repository has the Phase 1 app scaffolds and Phase 2 database infrastructure with an empty initial migration; financial workflows, domain models, and AI integrations remain unimplemented.
 
 ## Objective
 
@@ -10,7 +10,7 @@ Build a small, reliable financial investigation workflow for one isolated synthe
 
 All stages below are planned. Mark a stage complete only after its implementation and relevant tests exist.
 
-1. **Application foundation:** Create the FastAPI and Next.js applications, configuration, local PostgreSQL setup, and health checks.
+1. **Application foundation — implemented:** FastAPI and Next.js scaffolds, local PostgreSQL Compose service, and health endpoints are in place.
 2. **Relational model:** Add SQLAlchemy models and Alembic migrations for documents, imports, vendors, invoices, transactions, payment allocations, investigations, findings, and evidence.
 3. **Synthetic data:** Create reproducible invoices and bank statements with known normal cases, anomalies, partial/split payments, refunds, and reversals.
 4. **Ingestion:** Validate PDF/CSV content and size, preserve source files, compute content hashes, track failures, and make retries idempotent.

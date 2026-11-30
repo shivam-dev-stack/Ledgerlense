@@ -1,6 +1,6 @@
 # LedgerLens — Database Design
 
-> **Status:** This is the target data model and its integrity requirements, not an implemented schema. No SQLAlchemy models or Alembic migrations are present in the current repository.
+> **Status:** The repository now has SQLAlchemy Base/session infrastructure and an empty initial Alembic migration. The entities and requirements below are conceptual; no financial/domain tables have been created.
 
 ## Purpose and boundaries
 
@@ -62,4 +62,4 @@ Anomaly results are candidates. Persist their basis and evidence, communicate un
 
 ## Schema changes
 
-When implementation begins, define the SQLAlchemy 2.x models and represent every schema change with an Alembic migration. Do not treat this conceptual design as an existing schema or apply manual production database changes.
+Define future SQLAlchemy 2.x domain models and represent every schema change with an Alembic migration. The current initial migration intentionally creates no domain tables. Do not treat this conceptual design as an existing schema or apply manual production database changes.
