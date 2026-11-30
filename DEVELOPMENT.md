@@ -12,7 +12,7 @@ All stages below are planned. Mark a stage complete only after its implementatio
 
 1. **Application foundation — implemented:** FastAPI and Next.js scaffolds, local PostgreSQL Compose service, and health endpoints are in place.
 2. **Relational model:** Add SQLAlchemy models and Alembic migrations for documents, imports, vendors, invoices, transactions, payment allocations, investigations, findings, and evidence.
-3. **Synthetic data:** Create reproducible invoices and bank statements with known normal cases, anomalies, partial/split payments, refunds, and reversals.
+3. **Synthetic data — implemented:** Run `cd backend && python -m scripts.generate_synthetic_data` to generate deterministic invoices, bank statements, canonical records, and separate ground truth. Tests verify seed reproducibility and scenario relationships.
 4. **Ingestion:** Validate PDF/CSV content and size, preserve source files, compute content hashes, track failures, and make retries idempotent.
 5. **Extraction and normalization:** Parse supported CSV formats deterministically; use Gemini for invoice extraction; validate outputs with Pydantic; retain raw outputs, model metadata, and source locations.
 6. **Financial services:** Normalize currency and transaction direction; implement deterministic invoice/payment matching, partial and split allocations, unmatched amounts, and duplicate-payment candidates using `Decimal`.

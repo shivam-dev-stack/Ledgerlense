@@ -38,6 +38,7 @@ The target system follows a modular monolithic architecture with supervised work
 | AI SDK | Google Gen AI SDK | Gemini integration |
 | Agent Framework | LangGraph | Workflow orchestration |
 | PDF Processing | PyMuPDF | PDF text extraction |
+| Synthetic PDF Generation | ReportLab (development dependency) | Reproducible invoice fixtures |
 | OCR | Tesseract (optional fallback) | Scanned document fallback, if needed |
 | Data Processing | Python standard library; Pandas only if justified | Tabular data processing |
 | Testing | Pytest | Backend testing |

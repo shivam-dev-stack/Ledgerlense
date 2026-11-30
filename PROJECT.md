@@ -1,6 +1,6 @@
 # LedgerLens — Project Specification
 
-> **Status:** The repository now has a minimal FastAPI/Next.js foundation and a health endpoint. The product capabilities below remain planned; there are no financial workflows, database models, migrations, or AI integrations yet.
+> **Status:** The repository has Phase 1/2 foundations and a deterministic synthetic evaluation dataset. The product capabilities below remain planned; there are no financial workflows, domain models, document extraction, or AI integrations yet.
 
 ## 1. Project Overview
 

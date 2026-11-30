@@ -16,3 +16,6 @@ out/
 
 # Local application data
 storage/
+
+# Locally generated synthetic evaluation data
+backend/data/synthetic/
