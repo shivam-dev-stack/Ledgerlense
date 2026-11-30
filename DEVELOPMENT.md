@@ -1,6 +1,6 @@
 # LedgerLens — Development Roadmap
 
-> **Status:** Phase 1 foundations, Phase 2 database infrastructure, Phase 3 synthetic data, and Phase 4 document metadata/upload are implemented. Financial domain models, extraction, reconciliation, and AI integrations remain unimplemented.
+> **Status:** Phases 1–5 are implemented through document extraction. Normalization, canonical financial records, reconciliation, investigations, and reporting remain unimplemented.
 
 ## Objective
 
@@ -13,8 +13,8 @@ Implementation status is shown on each stage; remaining work is planned.
 1. **Application foundation — implemented:** FastAPI and Next.js scaffolds, local PostgreSQL Compose service, and health endpoints are in place.
 2. **Database foundation and document metadata — implemented:** SQLAlchemy session infrastructure and an Alembic `documents` table are in place. Financial entities, imports, investigations, findings, and evidence remain planned.
 3. **Synthetic data — implemented:** Run `cd backend && python -m scripts.generate_synthetic_data` to generate deterministic invoices, bank statements, canonical records, and separate ground truth. Tests verify seed reproducibility and scenario relationships.
-4. **Document ingestion — implemented:** `POST /api/v1/documents/upload` validates and stores PDF/CSV files, records metadata and SHA-256, rejects duplicate content, and leaves documents in `uploaded` status. `GET /api/v1/documents` and `GET /api/v1/documents/{id}` expose metadata. Extraction and row parsing remain planned.
-5. **Extraction and normalization:** Parse supported CSV formats deterministically; use Gemini for invoice extraction; validate outputs with Pydantic; retain raw outputs, model metadata, and source locations.
+4. **Document ingestion — implemented:** `POST /api/v1/documents/upload` validates and stores PDF/CSV files, records metadata and SHA-256, rejects duplicate content, and leaves documents in `uploaded` status. `GET /api/v1/documents` and `GET /api/v1/documents/{id}` expose metadata.
+5. **Document extraction — implemented:** `POST /api/v1/documents/{id}/extract` parses bank CSVs deterministically and extracts PDF text with PyMuPDF; Gemini structures invoice fields when configured. Pydantic validation, raw/history persistence, and page/row provenance are implemented. OCR, normalization, and canonical record creation remain planned.
 6. **Financial services:** Normalize currency and transaction direction; implement deterministic invoice/payment matching, partial and split allocations, unmatched amounts, and duplicate-payment candidates using `Decimal`.
 7. **Evidence and review:** Persist candidates with references to existing source records and page/row locations; expose uncertainty and support human review without labeling a candidate as fraud.
 8. **Supervised investigation and reporting:** Add LangGraph only after service boundaries are stable. Provide allowlisted tools, validated agent outputs, and reports based on verified database records.

@@ -1,6 +1,6 @@
 # LedgerLens — Technology Stack
 
-> **Status:** This is the selected target stack. Minimal backend/frontend scaffolds, SQLAlchemy/Alembic infrastructure, the document metadata table, and PDF/CSV uploads are implemented; financial domain schema, extraction, and AI integrations are not.
+> **Status:** This is the selected target stack. Minimal backend/frontend scaffolds, SQLAlchemy/Alembic infrastructure, document and extraction tables, PDF/CSV ingestion, deterministic CSV parsing, PyMuPDF text extraction, and Gemini invoice structuring are implemented; normalization and financial workflows are not.
 
 ## 1. Overview
 

@@ -4,7 +4,7 @@ LedgerLens is an AI-assisted financial investigation project for the Homingo Hac
 
 ## Current status
 
-The Phase 1 application foundation, Phase 2 database infrastructure, Phase 3 synthetic evaluation dataset, and Phase 4 document metadata/upload API are in place. Financial domain models, document extraction, reconciliation, AI, authentication, and other business workflows are not implemented.
+The Phase 1 application foundation, Phase 2 database infrastructure, Phase 3 synthetic evaluation dataset, Phase 4 document upload, and Phase 5 extraction API are in place. Normalization, canonical invoice/transaction models, reconciliation, anomaly detection, AI investigation, and authentication are not implemented.
 
 ## Generate the synthetic dataset
 
@@ -17,11 +17,11 @@ python -m scripts.generate_synthetic_data
 
 The default seed is fixed. Override it with `--seed 12345`; choose another output directory with `--output /path/to/output`. The generator creates 10 fictional vendors, 50 invoice PDFs, 200 bank-statement transactions, `canonical_data.json`, and a separate `ground_truth.json` under `backend/data/synthetic/`. The invoice PDFs and CSV contain no ground-truth labels. Generated files are ignored by Git and can be recreated with the same command.
 
-## Document upload API
+## Document upload and extraction API
 
 Uploads accept PDF invoices (`application/pdf`) and UTF-8 CSV bank statements (`text/csv`, `application/csv`, `application/vnd.ms-excel`, or `text/plain`). Files are limited to 10 MiB by default. Configure `UPLOAD_DIR` and `MAX_UPLOAD_SIZE_BYTES` in `.env`; a relative upload directory is resolved from the backend working directory. Files are stored outside the frontend in generated, non-user-controlled names. API responses contain document metadata only, not filesystem paths or file contents.
 
-The upload endpoint validates the extension, MIME type, PDF signature/structure or CSV structure, and rejects empty or oversized files. It does not extract PDF text or parse bank transactions. Identical file contents return HTTP 409 with the existing document ID rather than creating another record. New uploads remain in `uploaded` status.
+The upload endpoint validates the extension, MIME type, PDF signature/structure or CSV header/encoding, and rejects empty or oversized files. Syntactically valid CSV files with malformed data rows are retained so extraction can report those rows instead of rejecting the whole file. Identical file contents return HTTP 409 with the existing document ID rather than creating another record. New uploads remain in `uploaded` status.
 
 With the API running and the synthetic data generated, upload a document and inspect stored metadata:
 
@@ -35,6 +35,20 @@ curl "http://localhost:8000/api/v1/documents/<document-id>"
 ```
 
 Listing supports `limit` (1–100, default 20) and `offset` (default 0). Document retrieval returns metadata only; no download endpoint is provided.
+
+Run extraction and retrieve its append-only history:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/documents/<document-id>/extract
+curl -X POST "http://localhost:8000/api/v1/documents/<document-id>/extract?force=true"
+curl http://localhost:8000/api/v1/documents/<document-id>/extractions
+```
+
+By default, an existing latest extraction is returned instead of repeated work; `force=true` creates a new extraction version. CSV parsing detects common date, narration, debit/credit or signed amount, currency, and reference headers. Signed amounts use negative for debit and positive for credit; separate debit/credit columns take precedence when present. Invalid rows are retained with source line numbers and errors. This is parsing only: no vendor normalization, canonical transaction creation, or reconciliation occurs.
+
+Invoice PDFs use PyMuPDF for page text and Gemini for structured field extraction. Configure `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_SECONDS`, and `INVOICE_EXTRACTION_PROMPT_VERSION` in `.env`. A missing key or provider outage preserves PDF page text and marks the result `awaiting_ai`. Text-poor or scanned PDFs are marked `needs_ocr`; Tesseract is not integrated. Gemini-derived fields are Pydantic-validated, missing fields remain null, and page citations are checked against the extracted PDF text. Gemini is not used for CSV parsing.
+
+Extraction records preserve raw outputs, validation issues, model/prompt metadata, and source references in PostgreSQL. Re-extraction with `force=true` appends a version rather than overwriting history. These results are not canonical financial records.
 
 ## Local development
 
@@ -82,7 +96,7 @@ Requirements: Docker Compose, Node.js 20.9+, and Python 3.12+ (for running backe
 
 Open [http://localhost:3000](http://localhost:3000). The API documentation is at [http://localhost:8000/docs](http://localhost:8000/docs). Check application liveness at `GET /health` and PostgreSQL connectivity at `GET /health/db`. The existing versioned endpoint `GET /api/v1/health` is retained.
 
-The database health endpoint executes `SELECT 1`; it returns HTTP 503 with a generic message if the database cannot be reached. The `.env` values are local development placeholders only. Do not use them in a public or production deployment.
+The database health endpoint executes `SELECT 1`; it returns HTTP 503 with a generic message if the database cannot be reached. The `.env` values are local development placeholders only. Add a private Gemini API key locally when testing invoice structuring; never commit it. Do not use development settings in a public or production deployment.
 
 ## Backend tests
 
@@ -91,6 +105,6 @@ cd backend
 python -m pytest
 ```
 
-Database and document API tests use isolated in-memory SQLite databases; uploads use temporary storage. Synthetic data tests use temporary directories. Tests do not connect to PostgreSQL or use production data.
+Database, upload, and extraction API tests use isolated in-memory SQLite databases; uploads use temporary storage and Gemini calls are mocked. Synthetic data tests use temporary directories. Tests do not connect to PostgreSQL or use production data.
 
 Stop the containers with `docker compose down`. The named PostgreSQL volume is retained.

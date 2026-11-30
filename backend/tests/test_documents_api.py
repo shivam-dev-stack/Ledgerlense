@@ -122,12 +122,6 @@ async def test_upload_csv_creates_document_metadata() -> None:
         ("invoice.pdf", b"not a PDF file", "application/pdf", 422),
         ("invoice.pdf", b"%PDF-1.7\n%%EOF", "application/pdf", 422),
         ("statement.csv", b"\xff\xfe", "text/csv", 422),
-        (
-            "statement.csv",
-            b"Date,Amount\n2026-11-30,10.00\nbad-row\n",
-            "text/csv",
-            422,
-        ),
     ],
 )
 async def test_upload_rejects_unsupported_or_malformed_files(

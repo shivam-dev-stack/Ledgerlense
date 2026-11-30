@@ -1,6 +1,6 @@
 # LedgerLens — System Architecture
 
-> **Status:** FastAPI/Next.js foundations, SQLAlchemy session infrastructure, a document metadata migration, and PDF/CSV upload/list/detail endpoints are implemented. Extraction, financial domain schema/services, and AI workflows remain planned.
+> **Status:** FastAPI/Next.js foundations, SQLAlchemy infrastructure, document/extraction migrations, upload/list/detail/extraction endpoints, deterministic CSV parsing, PDF text extraction, and Gemini-backed invoice structuring are implemented. Normalization, canonical financial services, and investigation workflows remain planned.
 
 ## 1. Architecture Overview
 
@@ -158,13 +158,15 @@ Implemented steps:
 4. Store the original document.
 5. Create a document metadata record and leave its status as `uploaded`.
 
-The service stores files under generated local storage keys, rejects duplicate SHA-256 hashes, and exposes metadata without a filesystem path. PDF checking is a basic signature/structure check; CSV checking validates UTF-8 and consistent tabular structure. Neither validation extracts PDF text nor parses bank transaction rows. Extraction and later processing statuses are not implemented.
+The service stores files under generated local storage keys, rejects duplicate SHA-256 hashes, and exposes metadata without a filesystem path. PDF checking is a basic signature/structure check; CSV upload checks encoding and headers, while row-width and content issues are reported during extraction.
 
 Document processing must remain idempotent. The upload API rejects an identical content hash with HTTP 409 rather than creating a second document record. Future import processing must also use stable row identity to prevent duplicate transaction rows. Do not rely on filenames or silently merge distinct imports.
 
 ### 3.4 Extraction Service
 
-The planned service uses Gemini for structured financial data extraction.
+The implemented service stores append-only extraction versions and separates raw source material from Pydantic-validated output. CSV parsing uses Python's `csv` module and does not use Gemini. It detects common header variants or accepts explicit column mappings in the service, preserves source row numbers and raw cells, and reports malformed rows instead of silently dropping them.
+
+For invoice PDFs, PyMuPDF extracts page text and references. When text is insufficient, the result is marked `needs_ocr`; Tesseract is not integrated. If Gemini credentials are missing or the provider is unavailable, extracted text is retained and the result is marked `awaiting_ai`. Configurable settings include model, request timeout, and prompt version. Provider responses are requested as schema-constrained JSON, parsed and validated with Pydantic, and raw response/model metadata are retained. Field citations are kept only when page and snippet match extracted page text.
 
 For PDF invoices, extract:
 
@@ -190,9 +192,9 @@ For bank statements, extract or parse:
 
 CSV parsing should be deterministic whenever the statement format is supported. Gemini should not be used unnecessarily for straightforward CSV parsing.
 
-Validate all extraction outputs with Pydantic schemas before considering them for canonical records. Preserve the raw extraction result and relevant model metadata, including model identifier and extraction time, for audit and troubleshooting.
+Validate structured extraction outputs with Pydantic before considering them for future canonical records. Preserve the raw extraction result and model metadata, including model identifier and extraction time, for audit and troubleshooting.
 
-Reject invalid outputs or mark ambiguous data for human review; do not silently accept it as canonical data.
+Invalid model output is recorded as failed; missing fields remain null with validation issues. Extraction output is not normalized and does not create canonical financial records.
 
 ### 3.5 Normalization Service
 

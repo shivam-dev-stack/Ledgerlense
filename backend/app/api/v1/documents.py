@@ -9,6 +9,15 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.schemas.document import DocumentMetadata, DocumentPage
+from app.schemas.extraction import DocumentExtractionMetadata
+from app.services.document_extraction import (
+    ExtractionNotFoundError,
+    ExtractionPersistenceError,
+    InvalidExtractionTransitionError,
+    UnsupportedExtractionDocumentError,
+    extract_document,
+    list_document_extractions,
+)
 from app.services.document_ingestion import (
     DocumentPersistenceError,
     DuplicateDocumentError,
@@ -28,6 +37,72 @@ def get_document_storage(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> DocumentStorage:
     return LocalFileStorage(settings.upload_dir)
+
+
+@router.post(
+    "/{document_id}/extract",
+    response_model=DocumentExtractionMetadata,
+    status_code=status.HTTP_200_OK,
+)
+def extract_document_endpoint(
+    document_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    storage: Annotated[DocumentStorage, Depends(get_document_storage)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    force: bool = Query(default=False),
+) -> DocumentExtractionMetadata:
+    try:
+        return extract_document(
+            db,
+            document_id=document_id,
+            storage=storage,
+            settings=settings,
+            force=force,
+        )
+    except ExtractionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        ) from exc
+    except UnsupportedExtractionDocumentError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Document type is not supported for extraction",
+        ) from exc
+    except InvalidExtractionTransitionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document cannot be extracted in its current state",
+        ) from exc
+    except ExtractionPersistenceError as exc:
+        logger.error("Document extraction database operation failed")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Document extraction service unavailable",
+        ) from exc
+
+
+@router.get(
+    "/{document_id}/extractions",
+    response_model=list[DocumentExtractionMetadata],
+)
+def list_document_extractions_endpoint(
+    document_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+) -> list[DocumentExtractionMetadata]:
+    try:
+        return list_document_extractions(db, document_id=document_id)
+    except ExtractionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        ) from exc
+    except ExtractionPersistenceError as exc:
+        logger.error("Document extraction history lookup failed")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Document extraction service unavailable",
+        ) from exc
 
 
 @router.post(

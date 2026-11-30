@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -12,8 +13,12 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import relationship
 
 from app.db.base import Base
+
+if TYPE_CHECKING:
+    from app.models.document_extraction import DocumentExtraction
 
 
 class Document(Base):
@@ -60,5 +65,9 @@ class Document(Base):
         nullable=False,
         server_default=func.now(),
         onupdate=func.now(),
+    )
+    extractions: Mapped[list["DocumentExtraction"]] = relationship(
+        back_populates="document",
+        order_by="DocumentExtraction.extraction_version",
     )
 

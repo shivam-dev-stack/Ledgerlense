@@ -4,7 +4,7 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.pool import StaticPool
 
 
-def test_document_migration_applies_after_initial_empty_schema() -> None:
+def test_document_extraction_migration_applies_after_document_metadata() -> None:
     engine = create_engine(
         "sqlite+pysqlite:///:memory:",
         poolclass=StaticPool,
@@ -21,6 +21,7 @@ def test_document_migration_applies_after_initial_empty_schema() -> None:
             assert set(inspector.get_table_names()) == {
                 "alembic_version",
                 "documents",
+                "document_extractions",
             }
             assert {
                 "id",
@@ -34,9 +35,22 @@ def test_document_migration_applies_after_initial_empty_schema() -> None:
                 "created_at",
                 "updated_at",
             } == {column["name"] for column in inspector.get_columns("documents")}
+            assert {
+                "id",
+                "document_id",
+                "extraction_version",
+                "extraction_status",
+                "raw_extraction",
+                "validation_errors",
+                "extracted_at",
+                "created_at",
+            } == {
+                column["name"]
+                for column in inspector.get_columns("document_extractions")
+            }
             version = connection.scalar(
                 text("SELECT version_num FROM alembic_version")
             )
-            assert version == "71fd9b5bff21"
+            assert version == "0e81f6cc0e7e"
     finally:
         engine.dispose()

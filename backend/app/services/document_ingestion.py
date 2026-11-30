@@ -102,9 +102,8 @@ def _validate_upload(
             len(headers) < 2
             or any(not header for header in headers)
             or len(set(headers)) != len(headers)
-            or any(len(row) != len(headers) for row in rows[1:])
         ):
-            raise InvalidDocumentError("CSV rows must have consistent, unique columns")
+            raise InvalidDocumentError("CSV must have at least two unique column names")
 
     return original_filename, document_type, suffix
 

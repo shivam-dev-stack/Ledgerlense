@@ -5,14 +5,14 @@ from sqlalchemy import pool
 
 from alembic import context
 from app.core.config import get_settings
-from app.models.document import Document
+from app.models.document_extraction import DocumentExtraction
 
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = Document.metadata
+target_metadata = DocumentExtraction.metadata
 database_url = get_settings().database_url
 
 

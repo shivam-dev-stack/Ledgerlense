@@ -1,6 +1,6 @@
 # LedgerLens — Project Specification
 
-> **Status:** The repository has Phase 1/2 foundations, a deterministic synthetic evaluation dataset, and Phase 4 PDF/CSV document ingestion with metadata persistence. Financial domain models and workflows, document extraction, and AI integrations remain planned.
+> **Status:** The repository has Phases 1–5 foundations, a deterministic synthetic evaluation dataset, document ingestion, PDF/CSV extraction, and optional Gemini invoice structuring. Normalization, canonical financial models and workflows, reconciliation, and AI investigation remain planned.
 
 ## 1. Project Overview
 
