@@ -1,18 +1,18 @@
 # LedgerLens — Database Design
 
-> **Status:** The repository now has SQLAlchemy Base/session infrastructure and an empty initial Alembic migration. The entities and requirements below are conceptual; no financial/domain tables have been created.
+> **Status:** SQLAlchemy Base/session infrastructure and the `documents` metadata table are implemented. Other entities and requirements below are conceptual; financial tables have not been created.
 
 ## Purpose and boundaries
 
 PostgreSQL is the source of truth for canonical financial records, reconciliation results, investigation findings, and review history. Store original documents in controlled file storage; persist their metadata, hashes, and references in PostgreSQL.
 
-This document describes conceptual entities and invariants. It does not prescribe final column names or claim that tables, constraints, or migrations exist.
+Except where noted as implemented, this document describes conceptual entities and invariants and does not claim that their tables, constraints, or migrations exist.
 
 ## Conceptual entities
 
 | Entity | Purpose |
 |---|---|
-| Document | Original PDF/CSV metadata, content hash, storage reference, processing status, and source identity |
+| Document | Original PDF/CSV metadata, content hash, storage reference, processing status, and source identity (**implemented**) |
 | Import | Import attempt and source context, including retry/idempotency identity |
 | Extraction | Raw model output, model metadata, validation outcome, and later corrections |
 | Vendor | Normalized supplier identity |
@@ -25,7 +25,11 @@ This document describes conceptual entities and invariants. It does not prescrib
 | Evidence | References to existing source records and page/row/field provenance |
 | Investigation event | Append-oriented record of important workflow and review events |
 
-These are logical responsibilities. Consolidating or separating physical tables requires implementation evidence and migrations.
+Except for `documents`, these are logical responsibilities only. Consolidating or separating physical tables requires implementation evidence and migrations.
+
+## Implemented document metadata
+
+The `documents` table stores a UUID, sanitized original filename, generated storage key, document type, file size, MIME type, SHA-256 hash, processing status, and creation/update timestamps. It enforces positive size, allowed type/status values, unique hashes, and unique storage keys. Indexes support creation-time listing, type/date filtering, and status filtering. File bytes remain in local filesystem storage. New records use `uploaded` status.
 
 ## Relationships
 
@@ -50,6 +54,7 @@ These are logical responsibilities. Consolidating or separating physical tables 
 
 - Validate actual file content as well as extension and size; filenames are not proof of type.
 - Compute a content hash for source-document identity. Use an import/row identity in addition to the hash where needed to distinguish a retry from a distinct statement import.
+- The current upload API stores files in configured local storage, records their metadata, and rejects duplicate content hashes. It performs basic PDF/CSV structural checks, not extraction or transaction-row parsing.
 - Retrying the same upload or import must not create duplicate canonical documents, invoices, or transaction rows. Do not silently merge distinct source records just because descriptions or amounts match.
 - Preserve original files and raw extraction output. Record model identifier and extraction time; corrections or reprocessing results must not overwrite the historical extraction.
 - Keep document, invoice, transaction, import-row, page, and field references stable enough that findings can be independently verified.
@@ -62,4 +67,4 @@ Anomaly results are candidates. Persist their basis and evidence, communicate un
 
 ## Schema changes
 
-Define future SQLAlchemy 2.x domain models and represent every schema change with an Alembic migration. The current initial migration intentionally creates no domain tables. Do not treat this conceptual design as an existing schema or apply manual production database changes.
+Define future SQLAlchemy 2.x domain models and represent every schema change with an Alembic migration. The initial migration remains empty; a later migration creates only the document metadata table. No invoice, transaction, or other financial domain tables exist yet. Do not treat the conceptual design as an existing schema or apply manual production database changes.

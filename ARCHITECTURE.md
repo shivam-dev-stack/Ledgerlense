@@ -1,6 +1,6 @@
 # LedgerLens — System Architecture
 
-> **Status:** This describes the target architecture. The repository has a FastAPI/Next.js foundation, SQLAlchemy session infrastructure, and an empty Alembic migration; financial services, domain schema, and AI workflows are not implemented.
+> **Status:** FastAPI/Next.js foundations, SQLAlchemy session infrastructure, a document metadata migration, and PDF/CSV upload/list/detail endpoints are implemented. Extraction, financial domain schema/services, and AI workflows remain planned.
 
 ## 1. Architecture Overview
 
@@ -145,23 +145,22 @@ Business logic belongs in dedicated services.
 
 ### 3.3 Document Ingestion Service
 
-Accepts:
+The current service accepts:
 
 - Supplier invoice PDFs.
 - Bank statement CSV files.
 
-Processing steps:
+Implemented steps:
 
 1. Validate file extension and actual file format.
 2. Enforce upload size limits.
 3. Calculate SHA-256 document hash.
 4. Store the original document.
-5. Create document database record.
-6. Identify document type.
-7. Trigger extraction.
-8. Record processing status.
+5. Create a document metadata record and leave its status as `uploaded`.
 
-Document processing must be idempotent. Retrying an existing document or import must not create duplicate canonical records. Use a content hash to identify identical documents and a stable row identity within an import to prevent duplicate transaction rows. Do not rely on filenames or silently merge distinct imports.
+The service stores files under generated local storage keys, rejects duplicate SHA-256 hashes, and exposes metadata without a filesystem path. PDF checking is a basic signature/structure check; CSV checking validates UTF-8 and consistent tabular structure. Neither validation extracts PDF text nor parses bank transaction rows. Extraction and later processing statuses are not implemented.
+
+Document processing must remain idempotent. The upload API rejects an identical content hash with HTTP 409 rather than creating a second document record. Future import processing must also use stable row identity to prevent duplicate transaction rows. Do not rely on filenames or silently merge distinct imports.
 
 ### 3.4 Extraction Service
 

@@ -1,6 +1,7 @@
 from functools import lru_cache
+from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -17,6 +18,8 @@ class Settings(BaseSettings):
     postgres_password: SecretStr
     postgres_host: str = "localhost"
     postgres_port: int = 5432
+    upload_dir: Path = Path("./storage/uploads")
+    max_upload_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
 
     @property
     def database_url(self) -> URL:

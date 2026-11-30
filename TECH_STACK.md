@@ -1,6 +1,6 @@
 # LedgerLens — Technology Stack
 
-> **Status:** This is the selected target stack. Minimal backend/frontend scaffolds and SQLAlchemy/Alembic database infrastructure exist; domain schema, document-processing, and AI integrations are not implemented.
+> **Status:** This is the selected target stack. Minimal backend/frontend scaffolds, SQLAlchemy/Alembic infrastructure, the document metadata table, and PDF/CSV uploads are implemented; financial domain schema, extraction, and AI integrations are not.
 
 ## 1. Overview
 
@@ -33,6 +33,8 @@ The target system follows a modular monolithic architecture with supervised work
 | Database | PostgreSQL | Persistent financial data |
 | ORM | SQLAlchemy 2.x | Database operations |
 | Migrations | Alembic | Database schema management |
+| Multipart uploads | python-multipart | FastAPI form-file request parsing |
+| Initial file storage | Local filesystem | Store original uploaded documents outside the frontend |
 | Validation | Pydantic v2 | Input and output validation |
 | LLM Provider | Google Gemini | Structured extraction and investigation |
 | AI SDK | Google Gen AI SDK | Gemini integration |
