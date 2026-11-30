@@ -36,6 +36,7 @@ class InvoiceLineItemOutput(BaseModel):
     description: str | None = None
     quantity: str | None = None
     unit_price: str | None = None
+    tax_amount: str | None = None
     line_total: str | None = None
 
 
@@ -59,9 +60,10 @@ class InvoiceLineItem(BaseModel):
     description: str | None = None
     quantity: Decimal | None = None
     unit_price: Decimal | None = None
+    tax_amount: Decimal | None = None
     line_total: Decimal | None = None
 
-    @field_validator("quantity", "unit_price", "line_total")
+    @field_validator("quantity", "unit_price", "tax_amount", "line_total")
     @classmethod
     def amounts_are_finite_and_non_negative(
         cls, value: Decimal | None

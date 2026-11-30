@@ -4,15 +4,15 @@ from sqlalchemy import create_engine
 from sqlalchemy import pool
 
 from alembic import context
+import app.models
 from app.core.config import get_settings
-from app.models.document_extraction import DocumentExtraction
 
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = DocumentExtraction.metadata
+target_metadata = app.models.Document.metadata
 database_url = get_settings().database_url
 
 

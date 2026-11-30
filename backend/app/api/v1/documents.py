@@ -10,6 +10,7 @@ from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.schemas.document import DocumentMetadata, DocumentPage
 from app.schemas.extraction import DocumentExtractionMetadata
+from app.schemas.financial import DocumentNormalizationResult
 from app.services.document_extraction import (
     ExtractionNotFoundError,
     ExtractionPersistenceError,
@@ -27,6 +28,13 @@ from app.services.document_ingestion import (
     ingest_document,
     list_documents,
 )
+from app.services.normalization import (
+    InvalidNormalizationTransitionError,
+    NormalizationNotFoundError,
+    NormalizationPersistenceError,
+    UnsupportedNormalizationDocumentError,
+    normalize_document,
+)
 from app.storage.local import DocumentStorage, LocalFileStorage, StorageError
 
 logger = logging.getLogger(__name__)
@@ -37,6 +45,44 @@ def get_document_storage(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> DocumentStorage:
     return LocalFileStorage(settings.upload_dir)
+
+
+@router.post(
+    "/{document_id}/normalize",
+    response_model=DocumentNormalizationResult,
+)
+def normalize_document_endpoint(
+    document_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> DocumentNormalizationResult:
+    try:
+        return normalize_document(
+            db,
+            document_id=document_id,
+            settings=settings,
+        )
+    except NormalizationNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        ) from exc
+    except UnsupportedNormalizationDocumentError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Document type is not supported for normalization",
+        ) from exc
+    except InvalidNormalizationTransitionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document requires a completed or partial extraction before normalization",
+        ) from exc
+    except NormalizationPersistenceError as exc:
+        logger.error("Document normalization database operation failed")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Document normalization service unavailable",
+        ) from exc
 
 
 @router.post(

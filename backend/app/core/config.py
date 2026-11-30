@@ -1,3 +1,4 @@
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,6 +25,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     gemini_timeout_seconds: int = Field(default=30, gt=0, le=300)
     invoice_extraction_prompt_version: str = "invoice-v1"
+    invoice_total_tolerance: Decimal = Field(default=Decimal("0.01"), ge=0)
 
     @field_validator("gemini_api_key", mode="before")
     @classmethod

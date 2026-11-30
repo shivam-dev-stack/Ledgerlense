@@ -4,7 +4,7 @@ LedgerLens is an AI-assisted financial investigation project for the Homingo Hac
 
 ## Current status
 
-The Phase 1 application foundation, Phase 2 database infrastructure, Phase 3 synthetic evaluation dataset, Phase 4 document upload, and Phase 5 extraction API are in place. Normalization, canonical invoice/transaction models, reconciliation, anomaly detection, AI investigation, and authentication are not implemented.
+The Phase 1 application foundation, Phase 2 database infrastructure, Phase 3 synthetic evaluation dataset, Phase 4 document upload, Phase 5 extraction API, and Phase 6 deterministic normalization with canonical vendor, invoice, and bank transaction records are implemented. Reconciliation, payment allocations, anomaly detection, AI investigation, and authentication are not implemented.
 
 ## Generate the synthetic dataset
 
@@ -44,11 +44,28 @@ curl -X POST "http://localhost:8000/api/v1/documents/<document-id>/extract?force
 curl http://localhost:8000/api/v1/documents/<document-id>/extractions
 ```
 
-By default, an existing latest extraction is returned instead of repeated work; `force=true` creates a new extraction version. CSV parsing detects common date, narration, debit/credit or signed amount, currency, and reference headers. Signed amounts use negative for debit and positive for credit; separate debit/credit columns take precedence when present. Invalid rows are retained with source line numbers and errors. This is parsing only: no vendor normalization, canonical transaction creation, or reconciliation occurs.
+By default, an existing latest extraction is returned instead of repeated work; `force=true` creates a new extraction version. CSV parsing detects common date, narration, debit/credit or signed amount, currency, and reference headers. Signed amounts use negative for debit and positive for credit; separate debit/credit columns take precedence when present. Invalid rows are retained with source line numbers and errors.
 
 Invoice PDFs use PyMuPDF for page text and Gemini for structured field extraction. Configure `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_SECONDS`, and `INVOICE_EXTRACTION_PROMPT_VERSION` in `.env`. A missing key or provider outage preserves PDF page text and marks the result `awaiting_ai`. Text-poor or scanned PDFs are marked `needs_ocr`; Tesseract is not integrated. Gemini-derived fields are Pydantic-validated, missing fields remain null, and page citations are checked against the extracted PDF text. Gemini is not used for CSV parsing.
 
-Extraction records preserve raw outputs, validation issues, model/prompt metadata, and source references in PostgreSQL. Re-extraction with `force=true` appends a version rather than overwriting history. These results are not canonical financial records.
+Extraction records preserve raw outputs, validation issues, model/prompt metadata, and source references in PostgreSQL. Re-extraction with `force=true` appends a version rather than overwriting history.
+
+## Canonical normalization
+
+After a document has a `completed` or `partial` extraction, normalize its latest extraction:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/documents/<document-id>/normalize
+curl "http://localhost:8000/api/v1/invoices?limit=20&offset=0"
+curl "http://localhost:8000/api/v1/transactions?direction=debit&limit=20&offset=0"
+curl "http://localhost:8000/api/v1/vendors?limit=20&offset=0"
+```
+
+Only deterministic, validated extraction fields are used; failed, OCR-required, or AI-pending extractions cannot be normalized. Missing required invoice values and malformed statement rows are reported as skipped results rather than guessed. Legal suffix and case/whitespace normalization uses exact vendor keys only; similar-looking names are not fuzzy-merged. Duplicate invoice keys are returned as candidates and remain separate records.
+
+Amounts are parsed as `Decimal`, stored as `NUMERIC(18,2)`, and values requiring more than two fractional digits are rejected rather than rounded. `INVOICE_TOTAL_TOLERANCE` defaults to `0.01`; subtotal-plus-tax is checked when both values are present. Repeated normalization of the same extraction reuses its canonical records. A newer extraction creates new provenance-linked records and preserves earlier records; review and correction workflows are not implemented yet.
+
+Canonical reads are paginated (`limit` 1–100, default 20; `offset` default 0). Invoice listing accepts `vendor_id`, `invoice_number`, and `currency`; transaction listing accepts `direction`, `currency`, `date_from`, `date_to`, and `source_document_id`. Each canonical record retains its source document and extraction IDs, and each bank transaction retains its CSV row number.
 
 ## Local development
 
