@@ -1,6 +1,6 @@
 # LedgerLens — System Architecture
 
-> **Status:** FastAPI/Next.js foundations, SQLAlchemy infrastructure, document/extraction and canonical financial migrations, upload/extraction/normalization endpoints, deterministic CSV parsing, Gemini-backed invoice structuring, deterministic reconciliation, evidence-backed anomaly detection, and paginated evidence/audit APIs are implemented. Investigation workflows remain planned.
+> **Status:** FastAPI/Next.js foundations, SQLAlchemy infrastructure, document/extraction and canonical financial migrations, upload/extraction/normalization endpoints, deterministic CSV parsing, Gemini-backed invoice structuring, deterministic reconciliation, evidence-backed anomaly detection, paginated evidence/audit APIs, a bounded LangGraph investigation API, and deterministic JSON/Markdown report generation are implemented. A user-facing investigation dashboard remains planned.
 
 ## 1. Architecture Overview
 
@@ -263,121 +263,71 @@ All calculations use deterministic Python logic and `Decimal` for monetary compa
 
 ---
 
-## 4. AI Agent Architecture
+## 4. Supervised Investigation Workflow
 
-The target design uses LangGraph for supervised workflow orchestration.
+Phase 10 implements one bounded LangGraph StateGraph, not a free-form multi-agent conversation or separate autonomous agents for each anomaly type. The Gemini planner selects from a request-scoped catalog and an allowlist of typed, read-only tools. Deterministic services and PostgreSQL remain authoritative.
 
-Agents must use allowlisted tools with explicit schemas and structured inputs and outputs. They must not execute arbitrary SQL or modify canonical financial records.
+The workflow does not run reconciliation or anomaly detection. It investigates findings that already exist. It cannot execute arbitrary SQL, access the filesystem or unrestricted network, alter canonical records or allocations, or approve/dismiss findings.
 
-They must not independently perform authoritative financial calculations. Pydantic validation is required for model and agent outputs before use. Findings and reports must be grounded in stored, verified financial records.
+### 4.1 Planner and synthesis
 
-### 4.1 Supervisor Agent
+Gemini is used only to create a structured investigation plan and synthesize investigation results from retrieved data. Both outputs are Pydantic-validated; invalid output is retried once with validation feedback, then fails in a controlled way. Planner IDs must belong to the supplied finding catalog, requested IDs must be preserved, and all tool calls must use the allowlist and configured bounds.
 
-Responsibilities:
+The structured investigation synthesis distinguishes verified observations, possible explanations, and unverified hypotheses. Material claims must cite retrieved evidence or canonical record IDs. The validator rejects unavailable references, changed finding statuses, and prohibited fraud assertions. Model confidence is not treated as a calibrated probability.
 
-- Understand user investigation requests.
-- Classify investigation intent.
-- Build bounded investigation plans.
-- Select appropriate investigation tools.
-- Route tasks to specialist agents.
-- Monitor workflow completion.
+### 4.2 Allowlisted tools
 
-Example request:
+Tools retrieve finding details, finding evidence, invoice details, bank transaction details, payment allocations, vendor payment history, and related-transaction comparisons. Inputs are derived from retrieved finding/evidence references and validated before querying. Tool results contain compact structured data and record IDs rather than ORM objects or document contents.
 
-"Can you check whether we have made duplicate supplier payments?"
+### 4.3 Persistence and audit
 
-The supervisor creates an investigation plan that invokes reconciliation and duplicate payment investigation.
+Each execution is persisted as an `investigations` record with a normalized `investigation_findings` association, lifecycle status/timestamps, question, model and workflow versions, structured synthesis, execution metadata, and safe error summary. The existing audit feed projects investigation-created and investigation-completed/failed events from these rows; no duplicate event table was introduced.
 
-### 4.2 Document Agent
+### 4.4 Deterministic report generation
 
-Responsibilities:
+Phase 11 keeps report assembly outside LangGraph. A dedicated service accepts only completed investigations, validates the persisted structured synthesis, reads current linked findings and evidence through the existing evidence service, and builds a Pydantic-validated report. It does not call Gemini or alter findings, allocations, or canonical financial records.
 
-- Review extraction results.
-- Identify missing information.
-- Flag inconsistent document fields.
-- Request additional processing or human review.
-
-It must not invent missing financial information.
-
-### 4.3 Reconciliation Agent
-
-Responsibilities:
-
-- Invoke reconciliation services.
-- Review candidate matches.
-- Identify unresolved invoice-payment relationships.
-- Return structured reconciliation results.
-
-The actual matching calculations are performed by deterministic Python services.
-
-### 4.4 Investigation Agent
-
-Responsibilities:
-
-- Investigate anomaly candidates.
-- Retrieve related invoices and transactions through allowlisted tools.
-- Compare supporting evidence.
-- Explain why a candidate was flagged.
-- Identify uncertainty and missing information.
-- Generate structured findings.
-
-It must not declare criminal intent or confirmed fraud.
-
-### 4.5 Reporting Agent
-
-Responsibilities:
-
-- Summarize verified findings.
-- Explain financial discrepancies.
-- Present supporting evidence.
-- Highlight unresolved questions.
-- Recommend human review.
-
-The reporting agent must only use verified investigation results.
-
-It must not introduce new financial claims.
+The first `GET /api/v1/investigations/{id}/report` request persists an immutable report version containing JSON and Markdown; subsequent requests return that version. The report includes record and evidence IDs, stored PDF page/CSV row references only when available, and amount comparisons only when source values exist. Missing or unsupported evidence is stated as a limitation. Markdown is produced from the same validated JSON structure. PDF export is not implemented.
 
 ---
 
-## 5. Investigation Workflow
-
-### End-to-End Workflow
+## 5. Investigation Execution
 
 ```mermaid
 flowchart TD
-    A[User submits investigation request]
-    B[Supervisor Agent]
-    C[Classify investigation]
-    D[Run deterministic reconciliation]
-    E[Generate anomaly candidates]
-    F[Investigation Agent]
-    G[Retrieve source records]
-    H[Verify supporting evidence]
-    I{Evidence sufficient?}
-    J[Mark as inconclusive]
-    K[Create structured finding]
-    L[Reporting Agent]
-    M[Save investigation report]
-    N[Display findings to user]
-
-    A --> B --> C --> D --> E --> F
-    F --> G --> H --> I
-    I -->|No| J
-    I -->|Yes| K
-    J --> L
-    K --> L
-    L --> M --> N
+    A[POST investigation request]
+    B[Validate question and finding IDs]
+    C[Build bounded finding catalog]
+    D[Gemini structured planning]
+    E[Retrieve findings and evidence]
+    F[Execute allowlisted read-only tools]
+    G[Gemini structured synthesis]
+    H[Validate report and citations]
+    I[Persist completed or failed result]
+    A --> B --> C --> D --> E --> F --> G --> H --> I
 ```
 
 ### Workflow Constraints
 
-- Every investigation has a unique ID.
-- Agent outputs must be schema-validated.
-- Financial records are retrieved from PostgreSQL.
-- Tools are allowlisted.
-- All important workflow events are recorded.
-- Failed workflows must be recoverable.
-- Reports must reference stored findings and evidence.
+- The API executes the graph synchronously; no queue, worker, or checkpoint store is used.
+- The graph has a configured recursion limit, finding/evidence/tool-call bounds, and controlled terminal failure routing.
+- Structured planning and synthesis outputs are validated, including record/evidence references.
+- Successful, failed, and provider-error outcomes are persisted; lifecycle events are available through the audit feed.
+- Reports do not change finding status or canonical financial records.
+- First report retrieval validates completed status, persists an immutable report version, and adds a projected `investigation.report_generated` audit event.
+
+### Report generation request
+
+```mermaid
+flowchart LR
+    A[GET report JSON or Markdown]
+    B[Require completed investigation]
+    C[Load persisted synthesis, findings, and evidence]
+    D[Build and validate report object]
+    E[Persist immutable version]
+    F[Return requested format]
+    A --> B --> C --> D --> E --> F
+```
 
 ---
 
@@ -385,25 +335,22 @@ flowchart TD
 
 The graph state should contain structured identifiers and intermediate results.
 
-Conceptual state:
+Implemented state contains compact IDs, dictionaries, and bounded outputs:
 
 ```python
-class InvestigationState(TypedDict):
+class InvestigationState(TypedDict, total=False):
     investigation_id: str
-    user_query: str
-
-    investigation_type: str
-
-    invoice_ids: list[str]
-    transaction_ids: list[str]
-
-    reconciliation_results: list[dict]
-    anomaly_candidates: list[dict]
-
-    verified_findings: list[dict]
-    unresolved_questions: list[str]
-
-    report: dict | None
+    user_question: str
+    requested_finding_ids: list[str]
+    available_finding_ids: list[str]
+    selected_finding_ids: list[str]
+    retrieved_findings: list[dict]
+    retrieved_evidence: list[dict]
+    tool_results: list[dict]
+    investigation_plan: dict
+    final_report: dict | None
+    errors: list[dict]
+    execution_metadata: dict
     status: str
 ```
 
@@ -411,7 +358,7 @@ Do not put entire PDF files, large document contents, or unnecessary database ob
 
 Use database IDs and retrieve source records through controlled tools.
 
-PostgreSQL remains authoritative. LangGraph checkpointing supports workflow recovery; it does not replace the application's audit records.
+PostgreSQL remains authoritative. The current workflow does not enable LangGraph checkpointing; durable execution state is represented by the persisted investigation record and its final outcome.
 
 ---
 
@@ -738,7 +685,7 @@ The financial data pipeline and deterministic engine must work first.
 | Database | PostgreSQL | Relational financial data integrity |
 | ORM | SQLAlchemy | Explicit database modeling |
 | LLM | Gemini | Structured extraction and investigation |
-| Orchestration | LangGraph | Controlled multi-step workflows |
+| Orchestration | LangGraph | Bounded, synchronous investigation graph |
 | Financial logic | Deterministic Python | Reproducibility and correctness |
 | Document storage | Local filesystem initially | Simplicity for MVP |
 | Background processing | Optional worker | Avoid unnecessary infrastructure |

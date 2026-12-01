@@ -31,6 +31,9 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
                 "findings",
                 "invoice_items",
                 "invoices",
+                "investigation_findings",
+                "investigation_report_versions",
+                "investigations",
                 "payment_allocations",
                 "reconciliation_candidates",
                 "reconciliation_runs",
@@ -249,6 +252,38 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
                 for column in inspector.get_columns("finding_status_events")
             }
             assert {
+                "id",
+                "user_question",
+                "status",
+                "workflow_version",
+                "model_name",
+                "final_report",
+                "execution_metadata",
+                "error_summary",
+                "started_at",
+                "completed_at",
+            } == {
+                column["name"] for column in inspector.get_columns("investigations")
+            }
+            assert {
+                "investigation_id",
+                "finding_id",
+            } == {
+                column["name"]
+                for column in inspector.get_columns("investigation_findings")
+            }
+            assert {
+                "id",
+                "investigation_id",
+                "version",
+                "generated_at",
+                "structured_report",
+                "markdown",
+            } == {
+                column["name"]
+                for column in inspector.get_columns("investigation_report_versions")
+            }
+            assert {
                 "uq_vendors_normalized_name"
             } == {
                 constraint["name"]
@@ -280,7 +315,7 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
             version = connection.scalar(
                 text("SELECT version_num FROM alembic_version")
             )
-            assert version == "f5a97d13c240"
+            assert version == "b4c8d2f1906a"
             command.downgrade(config, "e2f8c1a94b70")
             downgraded_columns = {
                 column["name"]
@@ -288,9 +323,13 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
             }
             assert "evidence_type" not in downgraded_columns
             assert "reconciliation_run_id" not in downgraded_columns
+            assert "investigations" not in inspect(connection).get_table_names()
+            assert "investigation_report_versions" not in inspect(
+                connection
+            ).get_table_names()
             command.upgrade(config, "head")
             assert connection.scalar(
                 text("SELECT version_num FROM alembic_version")
-            ) == "f5a97d13c240"
+            ) == "b4c8d2f1906a"
     finally:
         engine.dispose()

@@ -10,6 +10,8 @@ from app.models.finding import (
 )
 from app.models.invoice import Invoice
 from app.models.invoice_item import InvoiceItem
+from app.models.investigation import Investigation, InvestigationFinding
+from app.models.investigation_report import InvestigationReportVersion
 from app.models.reconciliation import (
     CandidateReviewEvent,
     PaymentAllocation,
@@ -30,6 +32,9 @@ __all__ = [
     "FindingStatusEvent",
     "Invoice",
     "InvoiceItem",
+    "Investigation",
+    "InvestigationFinding",
+    "InvestigationReportVersion",
     "PaymentAllocation",
     "ReconciliationCandidate",
     "ReconciliationRun",

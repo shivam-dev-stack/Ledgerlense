@@ -6,7 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.models import (
     AnomalyDetectionRun,
@@ -14,6 +14,8 @@ from app.models import (
     Finding,
     FindingEvidence,
     FindingStatusEvent,
+    Investigation,
+    InvestigationReportVersion,
     ReconciliationCandidate,
     ReconciliationRun,
 )
@@ -265,6 +267,82 @@ def list_audit_events(
                             if run.error_details
                             else None
                         ),
+                    },
+                )
+            )
+
+        for investigation in db.scalars(
+            select(Investigation).options(
+                selectinload(Investigation.finding_links)
+            )
+        ).all():
+            finding_ids = investigation.related_finding_ids
+            related_ids = {"investigation_id": investigation.id}
+            if finding_ids:
+                related_ids["finding_id"] = finding_ids[0]
+            events.append(
+                _event(
+                    event_id=investigation.id,
+                    event_type="investigation.created",
+                    entity_type="investigation",
+                    entity_id=investigation.id,
+                    occurred_at=investigation.started_at,
+                    related_entity_ids=related_ids,
+                    after={
+                        "status": "running",
+                        "workflow_version": investigation.workflow_version,
+                        "model_name": investigation.model_name,
+                    },
+                )
+            )
+            if investigation.completed_at is None:
+                continue
+            events.append(
+                _event(
+                    event_id=investigation.id,
+                    event_type=f"investigation.{investigation.status}",
+                    entity_type="investigation",
+                    entity_id=investigation.id,
+                    occurred_at=investigation.completed_at,
+                    related_entity_ids=related_ids,
+                    before={"status": "running"},
+                    after={
+                        "status": investigation.status,
+                        "workflow_version": investigation.workflow_version,
+                        "model_name": investigation.model_name,
+                        "error_code": (
+                            investigation.error_summary.get("code")
+                            if investigation.error_summary
+                            else None
+                        ),
+                        "error_type": (
+                            investigation.error_summary.get("error_type")
+                            if investigation.error_summary
+                            else None
+                        ),
+                    },
+                )
+            )
+
+        for report in db.scalars(
+            select(InvestigationReportVersion).order_by(
+                InvestigationReportVersion.generated_at,
+                InvestigationReportVersion.id,
+            )
+        ).all():
+            events.append(
+                _event(
+                    event_id=report.id,
+                    event_type="investigation.report_generated",
+                    entity_type="investigation",
+                    entity_id=report.investigation_id,
+                    occurred_at=report.generated_at,
+                    related_entity_ids={
+                        "investigation_id": report.investigation_id
+                    },
+                    after={
+                        "report_version": report.version,
+                        "generated_at": report.generated_at.isoformat(),
                     },
                 )
             )

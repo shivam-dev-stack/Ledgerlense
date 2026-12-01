@@ -177,6 +177,10 @@ AuditEventType = Literal[
     "reconciliation_run.failed",
     "detection_run.completed",
     "detection_run.failed",
+    "investigation.created",
+    "investigation.completed",
+    "investigation.failed",
+    "investigation.report_generated",
 ]
 
 
@@ -188,6 +192,7 @@ class AuditEventRead(BaseModel):
         "reconciliation_candidate",
         "reconciliation_run",
         "anomaly_detection_run",
+        "investigation",
     ]
     entity_id: UUID
     related_entity_ids: dict[str, UUID]

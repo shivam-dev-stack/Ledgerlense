@@ -1,6 +1,6 @@
 # LedgerLens — Project Specification
 
-> **Status:** Phases 1–9 are implemented: application/database foundations, synthetic data, document ingestion and extraction, canonical normalization, deterministic payment reconciliation, evidence-backed anomaly detection, and an evidence/audit read layer. AI investigation and reporting remain planned.
+> **Status:** Phases 1–11 are implemented: application/database foundations, synthetic data, document ingestion and extraction, canonical normalization, deterministic payment reconciliation, evidence-backed anomaly detection, an evidence/audit read layer, a bounded supervised investigation workflow, and persisted JSON/Markdown investigation reports. A user-facing investigation dashboard remains planned.
 
 ## 1. Project Overview
 
@@ -128,14 +128,9 @@ Findings reference stored canonical records, preserve detection-run context and 
 
 ### 5.5 AI Investigation
 
-AI agents investigate potential anomalies by:
+The implemented bounded LangGraph workflow investigates existing findings by retrieving their evidence and related records through allowlisted, read-only tools. Gemini creates a structured plan and synthesis; a separate deterministic report service turns the persisted synthesis, findings, and evidence into cited JSON and Markdown. Deterministic services remain responsible for financial calculations. The synchronous API persists investigation and report lifecycle data in the audit feed.
 
-- Reviewing reconciliation results.
-- Retrieving relevant invoice and transaction records.
-- Comparing supporting evidence.
-- Explaining why a transaction was flagged.
-- Identifying missing information.
-- Recommending human review when necessary.
+The workflow does not run reconciliation or anomaly detection, write financial records, change finding review status, execute arbitrary SQL, or declare fraud. It bounds finding selection, evidence retrieval, tool calls, and graph execution. Reports cite retrieved evidence or record IDs and distinguish evidence-backed observations from possible explanations and unverified hypotheses. Reports are generated on first retrieval for completed investigations and stored as immutable versions. A dashboard for starting investigations and viewing their reports remains unimplemented.
 
 ### 5.6 Evidence-Based Reporting
 
@@ -192,7 +187,7 @@ These features may be considered in future versions.
 
 ## 7. Planned Agent Responsibilities
 
-The target MVP uses supervised workflow orchestration.
+The following specialized-agent decomposition remains conceptual. Phase 10 implements one bounded StateGraph with planning and synthesis steps, not these separate agents.
 
 ### Supervisor Agent
 
@@ -309,8 +304,8 @@ The primary hackathon demonstration:
 2. LedgerLens extracts and normalizes the financial information.
 3. The reconciliation engine matches invoices against bank transactions.
 4. The anomaly detection engine identifies suspicious candidates.
-5. AI agents investigate the identified candidates.
-6. LedgerLens generates a report with evidence and explanations.
+5. The supervised investigation workflow reviews selected findings and retrieved evidence.
+6. LedgerLens generates a structured report with evidence citations and explanations.
 7. The administrator reviews the findings and decides which cases need further attention.
 
 Example user question:

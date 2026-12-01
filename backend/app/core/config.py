@@ -26,6 +26,20 @@ class Settings(BaseSettings):
     gemini_timeout_seconds: int = Field(default=30, gt=0, le=300)
     invoice_extraction_prompt_version: str = "invoice-v1"
     invoice_total_tolerance: Decimal = Field(default=Decimal("0.01"), ge=0)
+    investigation_model: str | None = None
+    investigation_timeout_seconds: int | None = Field(default=None, gt=0, le=300)
+    investigation_max_findings: int = Field(default=10, ge=1, le=50)
+    investigation_max_tool_calls: int = Field(default=8, ge=1, le=20)
+    investigation_max_evidence: int = Field(default=100, ge=1, le=500)
+    investigation_graph_recursion_limit: int = Field(default=16, ge=8, le=32)
+
+    @property
+    def effective_investigation_model(self) -> str:
+        return self.investigation_model or self.gemini_model
+
+    @property
+    def effective_investigation_timeout_seconds(self) -> int:
+        return self.investigation_timeout_seconds or self.gemini_timeout_seconds
 
     @field_validator("gemini_api_key", mode="before")
     @classmethod

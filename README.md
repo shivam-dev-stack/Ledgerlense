@@ -4,7 +4,7 @@ LedgerLens is an AI-assisted financial investigation project for the Homingo Hac
 
 ## Current status
 
-Phases 1–9 are implemented: the application and database foundation, synthetic evaluation dataset, document upload/extraction, canonical normalization, deterministic reconciliation with audited candidate review, evidence-backed deterministic anomaly detection, and the evidence/audit read layer. AI investigation and authentication are not implemented.
+Phases 1–11 are implemented: the application and database foundation, synthetic evaluation dataset, document upload/extraction, canonical normalization, deterministic reconciliation with audited candidate review, evidence-backed deterministic anomaly detection, the evidence/audit read layer, a bounded LangGraph investigation API, and persisted JSON/Markdown investigation reports. A user-facing investigation dashboard and authentication are not implemented.
 
 ## Generate the synthetic dataset
 
@@ -127,6 +127,31 @@ The audit API assembles events from existing finding status/evidence rows, candi
 The Phase 3 ground-truth evaluation detects the four labeled candidate scenarios (duplicate invoice, duplicate payment, amount mismatch, and unmatched supplier-like payment): each has precision 1.00, recall 1.00, and F1 1.00. There are zero false positives and zero false negatives in this dataset. Partial payments, split payments, multi-invoice payments, a clearly matched reversal, similar invoice numbers, equal-amount payments for different invoices, and routine utility debits are retained as negative controls. Overpayment, unusual-payment, and unexplained-refund/reversal metrics are not defined for this dataset because it has no labeled positive examples for those categories; focused rule tests cover their behavior.
 
 Known limitations: unmatched-payment detection requires a reconciliation candidate and explicit supplier/payment/invoice wording, so it intentionally omits routine unmatched debits. Amount-mismatch detection is scoped to an explicit-reference debit that exceeds a fully allocated single invoice; valid partial payments are not flagged. Unusual-payment detection currently evaluates amounts, not timing, and requires sufficient prior allocation history. Transaction evidence includes the source CSV row; a PDF page number is left unset when extraction provenance does not supply one. The canonical schema still has no structured `reversal_of` link; an equal-amount debit with the same explicit reference is treated as an explained reversal, while an unexplained credit is not classified as a refund unless its narration says so. The overpayment rule detects over-allocations already present in stored data; Phase 7 allocation checks prevent creating one through supported APIs.
+
+## Supervised investigation workflow
+
+Investigate existing findings with a bounded, synchronous LangGraph workflow. Gemini produces a structured plan and investigation synthesis; a separate deterministic service builds the persisted financial report. Canonical calculations and the decision to allocate money remain deterministic services and are not performed by the model.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/investigations \
+  -H 'Content-Type: application/json' \
+  -d '{"user_question":"Review this potential duplicate payment","finding_ids":["<finding-id>"]}'
+curl "http://localhost:8000/api/v1/investigations?status=completed&limit=20&offset=0"
+curl "http://localhost:8000/api/v1/investigations/<investigation-id>"
+curl "http://localhost:8000/api/v1/investigations/<investigation-id>/report"
+curl "http://localhost:8000/api/v1/investigations/<investigation-id>/report/markdown"
+curl "http://localhost:8000/api/v1/audit/events?event_type=investigation.completed"
+```
+
+`finding_ids` is optional. When omitted, the planner sees at most the configured number of newest open or under-review findings; it can select only from that catalog. Supplied IDs are validated before the investigation record is created. The workflow retrieves compact finding/evidence data, then exposes only allowlisted read-only tools for finding details, evidence, invoices, transactions, allocations, vendor payment history, and related-transaction comparisons. It cannot run arbitrary SQL or write canonical financial records.
+
+Reports are Pydantic-validated and must cite evidence IDs or retrieved record IDs for material claims, preserve stored finding statuses, and distinguish observations from possible explanations and unverified hypotheses. The workflow rejects unsupported citations and prohibited fraud verdict assertions. Invalid structured output is retried once with validation feedback; provider failures, invalid outputs, and graph failures are persisted with safe error codes. Investigation lifecycle events are included in the existing audit feed.
+
+Configure `GEMINI_API_KEY`, `INVESTIGATION_MODEL`, and `INVESTIGATION_TIMEOUT_SECONDS`. The investigation model and timeout default to `GEMINI_MODEL` and `GEMINI_TIMEOUT_SECONDS`. `INVESTIGATION_MAX_FINDINGS`, `INVESTIGATION_MAX_TOOL_CALLS`, `INVESTIGATION_MAX_EVIDENCE`, and `INVESTIGATION_GRAPH_RECURSION_LIMIT` bound workflow work. The create endpoint runs synchronously; there is no queue or background worker, so request latency depends on Gemini and database response times. No LLM is required by tests; provider calls are mocked.
+
+Investigations are stored in PostgreSQL with their question, selected finding links, workflow/model versions, status, timestamps, structured investigation synthesis, execution metadata, and safe error summary. The model receives the user question and retrieved record excerpts; raw prompts and API credentials are not persisted. No finding is automatically confirmed, dismissed, or resolved. Investigation reports are not fraud determinations and require human review.
+
+The first report request for a completed investigation deterministically assembles a report from its persisted synthesis, current linked finding records, and evidence retrieved through the existing evidence service. The JSON report includes findings, current review statuses, evidence citations, source document/page/CSV-row references only when stored, and expected/observed/difference amounts only when supported by stored values. Findings without evidence are marked unverified with an explicit limitation. Report JSON and rendered Markdown are persisted as an immutable version and subsequent requests return the same version; report generation does not make another Gemini call. `GET /report` returns JSON and `GET /report/markdown` returns downloadable Markdown. PDF export is not implemented.
 
 ## Local development
 

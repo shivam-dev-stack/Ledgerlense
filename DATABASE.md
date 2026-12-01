@@ -1,6 +1,6 @@
 # LedgerLens — Database Design
 
-> **Status:** SQLAlchemy Base/session infrastructure, document metadata/extractions, canonical financial records, reconciliation, deterministic anomaly detection, and the evidence/audit APIs are implemented. Investigations and reporting remain conceptual.
+> **Status:** SQLAlchemy Base/session infrastructure, document metadata/extractions, canonical financial records, reconciliation, deterministic anomaly detection, evidence/audit APIs, persisted investigations, and versioned investigation reports are implemented. A user-facing report dashboard remains conceptual.
 
 ## Purpose and boundaries
 
@@ -24,12 +24,13 @@ Except where noted as implemented, this document describes conceptual entities a
 | Reconciliation candidate | Ranked match proposal, reasons, ambiguity warnings, and status (**implemented**) |
 | Candidate review event | Append-only approval, rejection, or unmatched decision (**implemented**) |
 | Anomaly detection run | Versioned rule-set execution status, summary, and error metadata (**implemented**) |
-| Investigation | Request, scope, status, and lifecycle metadata |
+| Investigation | Request, scope, structured report, status, and lifecycle metadata (**implemented**) |
+| Investigation report version | Immutable structured JSON and Markdown snapshot generated from a completed investigation (**implemented**) |
 | Finding | A potential discrepancy and its review status, not a fraud verdict (**implemented**) |
 | Evidence | Typed references to existing source records and provenance (**implemented**) |
 | Finding occurrence | Append-only link between a detection run and finding with a context snapshot (**implemented**) |
 | Finding status event | Append-only human review decision history (**implemented**) |
-| Investigation event | Append-oriented record of important workflow and review events |
+| Investigation audit event | Audit-feed projection of investigation lifecycle records; no separate event table |
 
 Except where marked implemented, these are logical responsibilities only. Consolidating or separating future physical tables requires implementation evidence and migrations.
 
@@ -66,6 +67,18 @@ Invoice payment status and bank transaction allocation status are calculated fro
 `finding_occurrences` records each run that redetects a finding and preserves that run's context snapshot. Repeated detection uses a stable hash of finding type, rule ID/version, and relevant record IDs; it does not overwrite the original finding, its evidence, or its review status. Dismissed findings remain dismissed. `finding_status_events` records reviewer, prior/new status, optional note, and timestamp. Allowed transitions are checked in the service inside a write transaction. Evidence rows are immutable through SQLAlchemy ORM updates/deletes; this is an application safeguard, not cryptographic or database-administrator-proof protection.
 
 `GET /api/v1/anomalies/{finding_id}/evidence` returns paginated evidence. `GET /api/v1/audit/events` derives a paginated, filterable activity feed from finding creation/status/evidence, candidate review events, and completed/failed reconciliation and detection runs. It does not duplicate those records into another event table. The audit response avoids local paths and raw exception messages; run failures expose only the stored error type.
+
+## Implemented investigation records
+
+`investigations` stores the request question, `running`/`completed`/`failed` status, workflow version, model name, structured report, execution metadata, safe error summary, and lifecycle timestamps. `investigation_findings` is a normalized many-to-many association with restrictive foreign keys; it records the findings selected for the investigation without copying canonical financial data into JSON.
+
+The API persists the running record before invoking the bounded, synchronous LangGraph workflow and then persists its terminal result. The report is stored as structured JSON/JSONB; execution metadata records bounded workflow progress and tool/evidence counts. Provider credentials and raw prompts are not persisted. The audit API projects `investigation.created` and `investigation.completed`/`investigation.failed` from investigation rows; there is intentionally no duplicate audit-event table. This is application-level auditability, not cryptographic tamper protection.
+
+Investigation facts remain references to existing findings, evidence, and canonical records. Material report claims must cite IDs present in retrieved data, and the workflow rejects unknown references and prohibited fraud verdict assertions. Investigations do not update canonical records, allocations, or finding review status.
+
+`investigation_report_versions` stores a positive version number, generation timestamp, structured JSON/JSONB report, and rendered Markdown. A unique investigation/version constraint and restrictive foreign key retain each report snapshot. The application treats versions as immutable. The report service generates the first version on demand for a completed investigation, then returns that persisted version on later JSON or Markdown requests. Report assembly is deterministic and does not invoke Gemini; it uses the stored investigation synthesis, current linked finding statuses, and evidence retrieved through the existing audit/evidence service. It records only page and row citations that are present in stored evidence. Evidence gaps and unsupported source claims are surfaced as report limitations instead of being filled in.
+
+`investigation.report_generated` is projected into the existing audit feed from report-version records. No separate audit-event table is introduced. Reports do not change canonical financial records or finding review decisions. PDF export is not implemented.
 
 The deterministic rules cover exact duplicate-invoice keys; repeated equal-amount debits with the same explicit invoice reference when a later debit remains unallocated; an explicitly referenced single-invoice debit whose amount exceeds the fully allocated invoice; supplier-like unmatched debits; unusual allocated payment amounts based on prior same-currency vendor median/MAD; persisted aggregate over-allocation; and narration-supported unexplained refunds/reversals. The unusual-amount rule requires at least eight prior payments by default and reports insufficient history in the run summary. No rule uses Gemini or LangGraph.
 
@@ -109,4 +122,4 @@ Reconciliation results and anomaly findings are candidates. Persist their basis,
 
 ## Schema changes
 
-Represent every schema change with an Alembic migration. Reconciliation is revision `d7b3a5f41c20`; anomaly detection, findings, evidence, occurrences, and review events are revision `e2f8c1a94b70`; extended evidence provenance and source references are revision `f5a97d13c240`. Investigations and reporting tables remain unimplemented. Do not apply manual production database changes.
+Represent every schema change with an Alembic migration. Reconciliation is revision `d7b3a5f41c20`; anomaly detection, findings, evidence, occurrences, and review events are revision `e2f8c1a94b70`; extended evidence provenance and source references are revision `f5a97d13c240`; investigation persistence is revision `a0bd124fe632`; persisted report versions are revision `b4c8d2f1906a`. Do not apply manual production database changes.
