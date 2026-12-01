@@ -1,6 +1,6 @@
 # LedgerLens — Database Design
 
-> **Status:** SQLAlchemy Base/session infrastructure, document metadata/extractions, and canonical vendor, invoice, invoice-item, and bank-transaction tables are implemented. Payment allocations, investigations, findings, and evidence remain conceptual.
+> **Status:** SQLAlchemy Base/session infrastructure, document metadata/extractions, canonical financial records, reconciliation, deterministic anomaly detection, and the evidence/audit APIs are implemented. Investigations and reporting remain conceptual.
 
 ## Purpose and boundaries
 
@@ -19,10 +19,16 @@ Except where noted as implemented, this document describes conceptual entities a
 | Invoice | Typed invoice fields, amount, currency, vendor, and source document (**implemented**) |
 | Invoice item | Optional structured invoice line items (**implemented**) |
 | Bank transaction | Typed transaction date, reference, description, amount, currency, direction, and source row (**implemented**) |
-| Payment allocation | Amount applied between one invoice and one bank transaction |
+| Payment allocation | Amount applied between one invoice and one bank transaction (**implemented**) |
+| Reconciliation run | Versioned execution status, summary, and error metadata (**implemented**) |
+| Reconciliation candidate | Ranked match proposal, reasons, ambiguity warnings, and status (**implemented**) |
+| Candidate review event | Append-only approval, rejection, or unmatched decision (**implemented**) |
+| Anomaly detection run | Versioned rule-set execution status, summary, and error metadata (**implemented**) |
 | Investigation | Request, scope, status, and lifecycle metadata |
-| Finding | A potential discrepancy and its review status, not a fraud verdict |
-| Evidence | References to existing source records and page/row/field provenance |
+| Finding | A potential discrepancy and its review status, not a fraud verdict (**implemented**) |
+| Evidence | Typed references to existing source records and provenance (**implemented**) |
+| Finding occurrence | Append-only link between a detection run and finding with a context snapshot (**implemented**) |
+| Finding status event | Append-only human review decision history (**implemented**) |
 | Investigation event | Append-oriented record of important workflow and review events |
 
 Except where marked implemented, these are logical responsibilities only. Consolidating or separating future physical tables requires implementation evidence and migrations.
@@ -41,6 +47,30 @@ The `document_extractions` table references its document and stores a UUID, posi
 
 `bank_transactions` stores positive amounts with explicit debit/credit direction and retains the source document, extraction, and CSV row number. The `(extraction_id, source_row_number)` unique constraint is the normalization idempotency key. Refunds and reversals remain separate rows; links to original transactions are not implemented.
 
+## Implemented reconciliation records
+
+`reconciliation_runs` stores `running`, `completed`, or `failed` status, timestamps, algorithm version, a summary, and error type metadata. `reconciliation_candidates` stores each invoice/transaction proposal, the rule and reasons, a 0–100 ranking score (not a probability), ambiguity warnings, and review status. Unmatched debit transactions are represented by candidates without an invoice.
+
+`payment_allocations` is the many-to-many invoice/transaction join with `NUMERIC(18,2)`, currency, allocation type, run ID, and timestamp. Positive amounts and known allocation types are constrained in the database. `candidate_review_events` records approval, rejection, and leave-unmatched decisions; review events are not overwritten.
+
+Matching is deterministic. A unique explicit invoice reference may be automatically allocated; vendor/amount/date candidates remain for human review. Description similarity is supporting evidence only. Duplicate invoice references, currency/vendor conflicts, credits/refunds/reversals, and underfunded multi-invoice matches are not automatically allocated. Excess transaction balances remain unapplied.
+
+Invoice payment status and bank transaction allocation status are calculated from current allocation totals and pending review candidates; neither is written back onto canonical invoice or transaction records. The engine serializes changes by locking invoice and transaction rows before checking aggregate allocation limits.
+
+## Implemented anomaly records and evidence
+
+`anomaly_detection_runs` records the rule-set version, status, timestamps, summary, and error type. `findings` stores the candidate type, severity, review status, rule identity/version, stable deduplication key, initial evidence summary, and optional links to vendor, invoice, bank transaction, and reconciliation run. Findings are never described as fraud verdicts.
+
+`finding_evidence` contains one typed foreign-key reference per evidence row. It can cite a vendor, invoice, transaction, allocation, source document, extraction, reconciliation candidate/run, or detection run. It preserves the relevant field, expected/observed values, and CSV row number for transaction evidence; verified PDF page citations may include the exact quoted snippet. Missing page provenance remains unset. Source-document SHA-256 and extraction-version snapshots are retained when available. Database constraints require exactly one populated source reference and require that the source type agrees with its foreign-key column. Restrictive foreign keys prevent dangling evidence IDs.
+
+`finding_occurrences` records each run that redetects a finding and preserves that run's context snapshot. Repeated detection uses a stable hash of finding type, rule ID/version, and relevant record IDs; it does not overwrite the original finding, its evidence, or its review status. Dismissed findings remain dismissed. `finding_status_events` records reviewer, prior/new status, optional note, and timestamp. Allowed transitions are checked in the service inside a write transaction. Evidence rows are immutable through SQLAlchemy ORM updates/deletes; this is an application safeguard, not cryptographic or database-administrator-proof protection.
+
+`GET /api/v1/anomalies/{finding_id}/evidence` returns paginated evidence. `GET /api/v1/audit/events` derives a paginated, filterable activity feed from finding creation/status/evidence, candidate review events, and completed/failed reconciliation and detection runs. It does not duplicate those records into another event table. The audit response avoids local paths and raw exception messages; run failures expose only the stored error type.
+
+The deterministic rules cover exact duplicate-invoice keys; repeated equal-amount debits with the same explicit invoice reference when a later debit remains unallocated; an explicitly referenced single-invoice debit whose amount exceeds the fully allocated invoice; supplier-like unmatched debits; unusual allocated payment amounts based on prior same-currency vendor median/MAD; persisted aggregate over-allocation; and narration-supported unexplained refunds/reversals. The unusual-amount rule requires at least eight prior payments by default and reports insufficient history in the run summary. No rule uses Gemini or LangGraph.
+
+The dataset evaluation labels only duplicate invoices, duplicate supplier payment, amount mismatch, and unmatched supplier-like payment. Each has 1.00 precision, recall, and F1 on the current synthetic data, with no false positives. Partial/split/multi-invoice payments, a clearly matched reversal, similar invoice numbers, equal-amount payments for different invoices, and utility debits are negative controls. Metrics for overpayment, unusual payment, and unexplained refund/reversal are undefined on this dataset because it contains no labeled positive examples for those categories.
+
 Normalization accepts only `completed` or `partial` extractions. It preserves canonical rows from previous extraction versions. A newer extraction version creates a separate provenance set rather than updating the previous rows; review and correction APIs are not implemented. Canonical monetary amounts use `NUMERIC(18,2)` and normalization rejects amounts with more than two fractional digits rather than rounding. `INVOICE_TOTAL_TOLERANCE` defaults to `0.01`; subtotal/tax consistency is checked when both values are available.
 
 ## Relationships
@@ -54,11 +84,11 @@ Normalization accepts only `completed` or `partial` extractions. It preserves ca
 
 ## Financial integrity requirements
 
-- Use Python `Decimal` in services and PostgreSQL `NUMERIC(18,2)` for Phase 6 monetary columns. Preserve currency and reject unsupported precision rather than rounding. Currencies requiring more than two fractional digits need a schema change before their amounts can be safely normalized.
+- Use Python `Decimal` in services and PostgreSQL `NUMERIC(18,2)` for canonical and allocation amounts. Preserve currency and reject unsupported precision rather than rounding. Currencies requiring more than two fractional digits need a schema change before their amounts can be safely normalized.
 - Define rounding explicitly wherever it is needed. Never silently round or convert money through binary floating point.
 - Preserve debit/credit direction and distinguish payments, refunds, and reversals. Matching must consider direction.
 - Store allocation amounts explicitly. An allocation must not exceed the source transaction's available amount or the invoice's outstanding amount. Keep unmatched or excess amounts visible as discrepancy candidates; do not silently discard them or force a match.
-- Apply invoice, transaction, and allocation changes that form one operation in a database transaction. A failure must not leave partial allocations.
+- Apply allocation changes in a database transaction. The reconciliation service locks invoice and transaction rows in a stable order before checking aggregate balances; SQLite tests use an immediate write transaction. A failure must not leave partial allocations.
 - Use foreign keys and appropriate uniqueness constraints. Candidate matches and matching scores are not proof of fraud.
 - Keep canonical financial fields in typed relational columns. Use JSON/JSONB only for flexible metadata and preserved raw extraction details, not as the sole store for canonical amounts or identities.
 
@@ -73,10 +103,10 @@ Normalization accepts only `completed` or `partial` extractions. It preserves ca
 
 ## Validation and review
 
-Validate extraction and investigation payloads with Pydantic before persistence or use. Invalid or ambiguous extraction is rejected or routed for human review, not silently promoted to canonical financial data.
+Validate extraction and reconciliation request payloads with Pydantic before persistence or use. Invalid or ambiguous extraction is rejected or routed for human review, not silently promoted to canonical financial data.
 
-Anomaly results are candidates. Persist their basis and evidence, communicate uncertainty, and retain human review outcomes and investigation history. Reports must be generated from verified stored records and must not state that suspected activity is confirmed fraud.
+Reconciliation results and anomaly findings are candidates. Persist their basis, communicate uncertainty, and retain human review outcomes. A `confirmed` finding status records that a reviewer confirmed the discrepancy; it is not a fraud determination. Reports must be generated from verified stored records and must not state that suspected activity is confirmed fraud.
 
 ## Schema changes
 
-Represent every schema change with an Alembic migration. The initial migration remains empty; later migrations create document metadata/extraction tables and canonical vendor/invoice/invoice-item/bank-transaction tables. Payment allocation, investigation, finding, and evidence tables remain unimplemented. Do not treat conceptual entities as existing schema or apply manual production database changes.
+Represent every schema change with an Alembic migration. Reconciliation is revision `d7b3a5f41c20`; anomaly detection, findings, evidence, occurrences, and review events are revision `e2f8c1a94b70`; extended evidence provenance and source references are revision `f5a97d13c240`. Investigations and reporting tables remain unimplemented. Do not apply manual production database changes.

@@ -1,6 +1,6 @@
 # LedgerLens — System Architecture
 
-> **Status:** FastAPI/Next.js foundations, SQLAlchemy infrastructure, document/extraction migrations, upload/list/detail/extraction endpoints, deterministic CSV parsing, PDF text extraction, and Gemini-backed invoice structuring are implemented. Normalization, canonical financial services, and investigation workflows remain planned.
+> **Status:** FastAPI/Next.js foundations, SQLAlchemy infrastructure, document/extraction and canonical financial migrations, upload/extraction/normalization endpoints, deterministic CSV parsing, Gemini-backed invoice structuring, deterministic reconciliation, evidence-backed anomaly detection, and paginated evidence/audit APIs are implemented. Investigation workflows remain planned.
 
 ## 1. Architecture Overview
 
@@ -241,16 +241,11 @@ The financial engine must be testable independently.
 
 Coordinates invoice-to-bank transaction matching.
 
-Matching strategy:
+The implemented service prioritizes explicit invoice references. Vendor identity, exact amounts, date proximity, and description similarity support candidate ranking; description similarity alone never creates an allocation. Candidate scores are rankings, not probabilities.
 
-1. Exact transaction reference matching.
-2. Invoice number or reference matching.
-3. Vendor identity matching.
-4. Amount comparison.
-5. Date-window comparison.
-6. Candidate ranking for uncertain matches.
+Only unique, unambiguous debit references are automatically allocated. Other candidates remain pending for review. Refunds/credits, vendor conflicts, currency mismatches, duplicate invoice references, and underfunded multi-invoice payments are not automatically allocated.
 
-Represent payment allocations as a many-to-many relationship: one invoice can be paid by multiple bank transactions, and one bank transaction can be allocated across multiple invoices. Store each allocation amount and currency explicitly. Apply allocation changes transactionally and validate them against source transaction amounts. Keep any unmatched or excess amount visible for investigation rather than silently discarding it.
+Payment allocations are many-to-many. The service locks invoice and transaction rows, then checks aggregate allocated balances inside a database transaction. Excess and unmatched balances remain visible. Reconciliation runs are versioned, and candidate review actions are audited.
 
 Represent debit/credit direction and refunds/reversals distinctly. Link a refund or reversal to its source transaction when known; do not treat it as an additional supplier payment or erase the original record.
 
@@ -258,20 +253,13 @@ Matching scores are candidate-ranking signals, not proof of fraud or calibrated 
 
 ### 3.8 Anomaly Detection Service
 
-Identifies potential financial irregularities.
+Identifies potential financial discrepancies using versioned deterministic rules for duplicate invoices, repeated equal-amount invoice-reference debits, referenced single-invoice payment excess, supplier-like unmatched debits, unusual allocated payment amounts with sufficient prior vendor history, persisted over-allocation, and narration-supported unexplained refunds/reversals. Partial and split payments are reconciliation outcomes, not anomaly types by themselves.
 
-Initial anomaly categories:
+Findings reference existing canonical, allocation, candidate, run, document, and extraction records. Detection runs and repeated finding occurrences preserve rule versions and observed context. Stable deduplication retains previously reviewed findings and does not overwrite their evidence or status. Human status changes are audited; `confirmed` denotes a reviewer-confirmed discrepancy, not fraud. The audit feed projects existing finding, evidence, candidate-review, and run records instead of introducing a duplicate event table.
 
-- DUPLICATE_INVOICE
-- DUPLICATE_PAYMENT
-- UNMATCHED_PAYMENT
-- AMOUNT_MISMATCH
-- PARTIAL_PAYMENT
-- SPLIT_PAYMENT
+Evidence includes source hash and extraction version snapshots where available. Verified PDF citations retain their page and text snippet; CSV citations retain the canonical source row. Evidence rows are immutable through SQLAlchemy ORM operations, but this is not cryptographic or database-administrator-proof tamper protection.
 
-The service generates candidate findings using deterministic rules. Findings are potential discrepancies, not fraud verdicts; identical amounts alone are insufficient evidence of duplicate payment.
-
-An anomaly candidate is not automatically a confirmed financial issue.
+All calculations use deterministic Python logic and `Decimal` for monetary comparisons. The unusual-amount rule uses prior same-currency payment history and reports insufficient history rather than inventing a baseline. No LLM is used to calculate or decide anomalies. Rule limitations and dataset evaluation are documented in the repository README and database design.
 
 ---
 
@@ -551,8 +539,14 @@ All backend APIs use the `/api/v1` prefix.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | /reconciliations/run | Start reconciliation |
-| GET | /reconciliations/{id} | Get reconciliation status and results |
+| POST | /api/v1/reconciliation/run | Start deterministic reconciliation |
+| GET | /api/v1/reconciliation/runs | List reconciliation runs |
+| GET | /api/v1/reconciliation/runs/{run_id} | Get run status and summary |
+| GET | /api/v1/reconciliation/candidates | List ranked candidates |
+| POST | /api/v1/reconciliation/allocations | Create a validated manual allocation |
+| POST | /api/v1/reconciliation/candidates/{candidate_id}/review | Approve, reject, or leave unmatched |
+| GET | /api/v1/reconciliation/transactions/{transaction_id}/status | Get transaction allocation status |
+| GET | /api/v1/invoices/{invoice_id}/payments | Get calculated invoice payment status |
 
 ### Investigations
 
@@ -566,9 +560,18 @@ All backend APIs use the `/api/v1` prefix.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| GET | /findings | List findings |
-| GET | /findings/{id} | Get finding details |
-| POST | /findings/{id}/review | Review a finding |
+| POST | /api/v1/anomalies/detect | Run deterministic anomaly rules |
+| GET | /api/v1/anomalies | Paginated findings with type/severity/status/vendor filters |
+| GET | /api/v1/anomalies/{finding_id} | Get finding evidence and review history |
+| GET | /api/v1/anomalies/{finding_id}/evidence | List paginated, source-linked evidence |
+| PATCH | /api/v1/anomalies/{finding_id}/status | Record an audited finding status change |
+| GET | /api/v1/anomalies/runs | List versioned detection runs |
+
+### Audit
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | /api/v1/audit/events | List paginated audit events with event type/entity filters |
 
 ### Dashboard
 

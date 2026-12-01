@@ -20,11 +20,20 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
             inspector = inspect(connection)
             assert set(inspector.get_table_names()) == {
                 "alembic_version",
+                "anomaly_detection_runs",
                 "bank_transactions",
+                "candidate_review_events",
                 "documents",
                 "document_extractions",
+                "finding_evidence",
+                "finding_occurrences",
+                "finding_status_events",
+                "findings",
                 "invoice_items",
                 "invoices",
+                "payment_allocations",
+                "reconciliation_candidates",
+                "reconciliation_runs",
                 "vendors",
             }
             assert {
@@ -102,6 +111,144 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
                 for column in inspector.get_columns("bank_transactions")
             }
             assert {
+                "id",
+                "status",
+                "started_at",
+                "completed_at",
+                "algorithm_version",
+                "summary",
+                "error_details",
+            } == {
+                column["name"]
+                for column in inspector.get_columns("reconciliation_runs")
+            }
+            assert {
+                "id",
+                "invoice_id",
+                "bank_transaction_id",
+                "allocated_amount",
+                "currency",
+                "allocation_type",
+                "reconciliation_run_id",
+                "created_at",
+            } == {
+                column["name"]
+                for column in inspector.get_columns("payment_allocations")
+            }
+            assert {
+                "id",
+                "reconciliation_run_id",
+                "candidate_key",
+                "invoice_id",
+                "bank_transaction_id",
+                "proposed_amount",
+                "currency",
+                "matching_reasons",
+                "matching_rule",
+                "matching_score",
+                "ambiguity_warnings",
+                "status",
+                "created_at",
+            } == {
+                column["name"]
+                for column in inspector.get_columns("reconciliation_candidates")
+            }
+            assert {
+                "id",
+                "candidate_id",
+                "action",
+                "reviewer",
+                "notes",
+                "allocation_id",
+                "created_at",
+            } == {
+                column["name"]
+                for column in inspector.get_columns("candidate_review_events")
+            }
+            assert {
+                "id",
+                "status",
+                "rule_set_version",
+                "started_at",
+                "completed_at",
+                "summary",
+                "error_details",
+            } == {
+                column["name"]
+                for column in inspector.get_columns("anomaly_detection_runs")
+            }
+            assert {
+                "id",
+                "finding_type",
+                "severity",
+                "status",
+                "title",
+                "description",
+                "vendor_id",
+                "invoice_id",
+                "bank_transaction_id",
+                "reconciliation_run_id",
+                "detection_run_id",
+                "rule_id",
+                "rule_version",
+                "deduplication_key",
+                "evidence_summary",
+                "created_at",
+                "updated_at",
+            } == {column["name"] for column in inspector.get_columns("findings")}
+            assert {
+                "id",
+                "finding_id",
+                "source_type",
+                "vendor_id",
+                "invoice_id",
+                "bank_transaction_id",
+                "payment_allocation_id",
+                "document_id",
+                "document_extraction_id",
+                "reconciliation_candidate_id",
+                "reconciliation_run_id",
+                "anomaly_detection_run_id",
+                "source_document_id",
+                "source_extraction_id",
+                "source_document_hash",
+                "source_extraction_version",
+                "evidence_type",
+                "quoted_text",
+                "structured_data",
+                "description",
+                "source_field",
+                "page_number",
+                "source_row_number",
+                "expected_value",
+                "observed_value",
+                "created_at",
+            } == {
+                column["name"] for column in inspector.get_columns("finding_evidence")
+            }
+            assert {
+                "id",
+                "detection_run_id",
+                "finding_id",
+                "context_snapshot",
+                "observed_at",
+            } == {
+                column["name"]
+                for column in inspector.get_columns("finding_occurrences")
+            }
+            assert {
+                "id",
+                "finding_id",
+                "from_status",
+                "to_status",
+                "reviewer",
+                "note",
+                "changed_at",
+            } == {
+                column["name"]
+                for column in inspector.get_columns("finding_status_events")
+            }
+            assert {
                 "uq_vendors_normalized_name"
             } == {
                 constraint["name"]
@@ -115,15 +262,35 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
                 constraint["name"]
                 for constraint in inspector.get_unique_constraints("bank_transactions")
             }
+            evidence_checks = {
+                constraint["name"]
+                for constraint in inspector.get_check_constraints("finding_evidence")
+            }
+            assert {
+                "ck_finding_evidence_single_source",
+                "ck_finding_evidence_source_column",
+                "ck_finding_evidence_type",
+            } <= evidence_checks
             money_columns = {
                 column["name"]: column["type"]
-                for column in inspector.get_columns("bank_transactions")
+                for column in inspector.get_columns("payment_allocations")
             }
-            assert money_columns["amount"].precision == 18
-            assert money_columns["amount"].scale == 2
+            assert money_columns["allocated_amount"].precision == 18
+            assert money_columns["allocated_amount"].scale == 2
             version = connection.scalar(
                 text("SELECT version_num FROM alembic_version")
             )
-            assert version == "a6c2043f8d12"
+            assert version == "f5a97d13c240"
+            command.downgrade(config, "e2f8c1a94b70")
+            downgraded_columns = {
+                column["name"]
+                for column in inspect(connection).get_columns("finding_evidence")
+            }
+            assert "evidence_type" not in downgraded_columns
+            assert "reconciliation_run_id" not in downgraded_columns
+            command.upgrade(config, "head")
+            assert connection.scalar(
+                text("SELECT version_num FROM alembic_version")
+            ) == "f5a97d13c240"
     finally:
         engine.dispose()

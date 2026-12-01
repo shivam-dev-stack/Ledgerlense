@@ -1,6 +1,6 @@
 # LedgerLens — Technology Stack
 
-> **Status:** This is the selected target stack. Minimal backend/frontend scaffolds, SQLAlchemy/Alembic infrastructure, document and extraction tables, PDF/CSV ingestion, deterministic CSV parsing, PyMuPDF text extraction, and Gemini invoice structuring are implemented; normalization and financial workflows are not.
+> **Status:** FastAPI/Next.js foundations, SQLAlchemy/Alembic infrastructure, document extraction, canonical normalization, deterministic reconciliation, and deterministic evidence-backed anomaly detection are implemented. LangGraph investigation and reporting remain planned.
 
 ## 1. Overview
 

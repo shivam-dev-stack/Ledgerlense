@@ -1,6 +1,6 @@
 # LedgerLens — Development Roadmap
 
-> **Status:** Phases 1–6 are implemented through deterministic normalization and canonical financial records. Reconciliation, investigations, and reporting remain unimplemented.
+> **Status:** Phases 1–9 are implemented through deterministic reconciliation, evidence-backed anomaly detection, and auditable evidence retrieval. AI investigations, reporting, and authentication remain unimplemented.
 
 ## Objective
 
@@ -11,16 +11,17 @@ Build a small, reliable financial investigation workflow for one isolated synthe
 Implementation status is shown on each stage; remaining work is planned.
 
 1. **Application foundation — implemented:** FastAPI and Next.js scaffolds, local PostgreSQL Compose service, and health endpoints are in place.
-2. **Database foundation and document metadata — implemented:** SQLAlchemy session infrastructure, document/extraction tables, and canonical vendor/invoice/invoice-item/bank-transaction tables are in place. Imports, allocations, investigations, findings, and evidence remain planned.
+2. **Database foundation and document metadata — implemented:** SQLAlchemy session infrastructure, document/extraction tables, canonical vendor/invoice/invoice-item/bank-transaction tables, reconciliation records, and anomaly finding/evidence records are in place. Investigations remain planned.
 3. **Synthetic data — implemented:** Run `cd backend && python -m scripts.generate_synthetic_data` to generate deterministic invoices, bank statements, canonical records, and separate ground truth. Tests verify seed reproducibility and scenario relationships.
 4. **Document ingestion — implemented:** `POST /api/v1/documents/upload` validates and stores PDF/CSV files, records metadata and SHA-256, rejects duplicate content, and leaves documents in `uploaded` status. `GET /api/v1/documents` and `GET /api/v1/documents/{id}` expose metadata.
 5. **Document extraction — implemented:** `POST /api/v1/documents/{id}/extract` parses bank CSVs deterministically and extracts PDF text with PyMuPDF; Gemini structures invoice fields when configured. Pydantic validation, raw/history persistence, and page/row provenance are implemented. OCR remains planned.
 6. **Canonical normalization — implemented:** `POST /api/v1/documents/{id}/normalize` creates provenance-linked vendors, invoices, invoice items, and bank transactions from successful extraction records. Normalization is deterministic, uses exact vendor keys, preserves extraction versions, and reports rather than merges duplicate invoices.
-7. **Financial services:** Implement deterministic invoice/payment matching, partial and split allocations, unmatched amounts, and duplicate-payment candidates using `Decimal`.
-8. **Evidence and review:** Persist candidates with references to existing source records and page/row locations; expose uncertainty and support human review without labeling a candidate as fraud.
-9. **Supervised investigation and reporting:** Add LangGraph only after service boundaries are stable. Provide allowlisted tools, validated agent outputs, and reports based on verified database records.
-10. **Frontend and evaluation:** Build upload, status, findings, and evidence views; test the end-to-end synthetic workflow and measure false positives as well as detection.
-11. **Demo deployment:** Configure and verify the smallest deployment needed for the hackathon. Do not add a worker, Redis, or other infrastructure without a demonstrated requirement.
+7. **Financial reconciliation — implemented:** Versioned deterministic matching, many-to-many allocations, partial/split and multi-invoice payments, unmatched balances, duplicate candidates, and refund/reversal safeguards. Explicit unambiguous invoice references may auto-allocate; other candidates await human review. Amounts use `Decimal` and writes lock the affected records transactionally.
+8. **Anomaly detection engine — implemented:** Versioned deterministic rules create findings with typed evidence references, run occurrences, and audited status transitions. Repeated runs preserve prior context and review decisions. The synthetic dataset achieves 1.00 precision/recall/F1 for its four labeled anomaly categories with zero false positives; categories without labeled positives are reported as not evaluable.
+9. **Evidence and audit layer — implemented:** Finding evidence carries typed record links, document-hash/extraction-version snapshots, verified PDF page citations, and CSV row provenance. Paginated evidence and filtered audit APIs project the existing finding, review, candidate, and run records; evidence rows are append-only through the ORM.
+10. **Supervised investigation and reporting:** Add LangGraph only after service boundaries are stable. Provide allowlisted tools, validated agent outputs, and reports based on verified database records.
+11. **Frontend and evaluation:** Build upload, status, findings, and evidence views; extend the synthetic dataset to measure categories not labeled in the current ground truth.
+12. **Demo deployment:** Configure and verify the smallest deployment needed for the hackathon. Do not add a worker, Redis, or other infrastructure without a demonstrated requirement.
 
 ## Financial and data integrity gates
 
@@ -42,6 +43,7 @@ Use synthetic records with known expected outcomes. Keep financial services test
 - Invoice normalization and transaction direction.
 - Exact matches, partial/split payments, unmatched amounts, and amount mismatches.
 - Duplicate-payment candidates, including negative cases for repeated amounts, refunds, and reversals.
+- Reconciliation precision/recall against synthetic allocation ground truth; count false-positive allocations separately.
 - Evidence references to existing source records and page/row locations.
 - Invalid or ambiguous LLM outputs and failed processing stages.
 - Database transaction integrity when a multi-record operation fails.

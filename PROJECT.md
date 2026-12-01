@@ -1,6 +1,6 @@
 # LedgerLens — Project Specification
 
-> **Status:** The repository has Phases 1–5 foundations, a deterministic synthetic evaluation dataset, document ingestion, PDF/CSV extraction, and optional Gemini invoice structuring. Normalization, canonical financial models and workflows, reconciliation, and AI investigation remain planned.
+> **Status:** Phases 1–9 are implemented: application/database foundations, synthetic data, document ingestion and extraction, canonical normalization, deterministic payment reconciliation, evidence-backed anomaly detection, and an evidence/audit read layer. AI investigation and reporting remain planned.
 
 ## 1. Project Overview
 
@@ -106,25 +106,25 @@ LedgerLens should help them answer these questions without requiring advanced ac
 
 ### 5.3 Financial Reconciliation
 
-- Match invoices with bank transactions.
-- Identify exact and probable matches.
-- Support partial payments.
-- Support split payments.
-- Handle unmatched transactions.
-- Identify amount discrepancies.
+- Deterministically match invoice references against debit transactions.
+- Rank amount/date/vendor candidates for human review; matching scores are not probabilities.
+- Support partial and split payments and one transaction allocated across multiple invoices.
+- Preserve unmatched transaction balances and identify possible duplicate-payment candidates.
+- Keep refunds and reversals separate from eligible invoice payments.
+- Calculate invoice and transaction payment status from recorded allocations.
 
 ### 5.4 Anomaly Detection
 
-Initial anomaly categories:
+Implemented deterministic candidate categories:
 
 - Duplicate invoices.
 - Potential duplicate payments.
-- Unmatched payments.
-- Amount mismatches.
-- Partial payments.
-- Split payments.
+- Amount mismatches and overpayments.
+- Unmatched supplier-like payments.
+- Unusual allocated payment amounts when sufficient vendor history exists.
+- Unexplained refunds or reversals supported by transaction narration.
 
-Anomaly detection must use deterministic financial rules wherever possible.
+Findings reference stored canonical records, preserve detection-run context and review decisions, and do not declare fraud. Partial/split payments are normal reconciliation outcomes, not anomalies by themselves. Anomaly detection does not use Gemini or LangGraph.
 
 ### 5.5 AI Investigation
 

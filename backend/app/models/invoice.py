@@ -21,6 +21,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.invoice_item import InvoiceItem
+    from app.models.reconciliation import PaymentAllocation
     from app.models.vendor import Vendor
 
 
@@ -85,3 +86,6 @@ class Invoice(Base):
     )
     vendor: Mapped["Vendor"] = relationship(back_populates="invoices")
     items: Mapped[list["InvoiceItem"]] = relationship(back_populates="invoice")
+    allocations: Mapped[list["PaymentAllocation"]] = relationship(
+        back_populates="invoice"
+    )

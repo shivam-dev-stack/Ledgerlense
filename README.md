@@ -4,7 +4,7 @@ LedgerLens is an AI-assisted financial investigation project for the Homingo Hac
 
 ## Current status
 
-The Phase 1 application foundation, Phase 2 database infrastructure, Phase 3 synthetic evaluation dataset, Phase 4 document upload, Phase 5 extraction API, and Phase 6 deterministic normalization with canonical vendor, invoice, and bank transaction records are implemented. Reconciliation, payment allocations, anomaly detection, AI investigation, and authentication are not implemented.
+Phases 1–9 are implemented: the application and database foundation, synthetic evaluation dataset, document upload/extraction, canonical normalization, deterministic reconciliation with audited candidate review, evidence-backed deterministic anomaly detection, and the evidence/audit read layer. AI investigation and authentication are not implemented.
 
 ## Generate the synthetic dataset
 
@@ -65,7 +65,68 @@ Only deterministic, validated extraction fields are used; failed, OCR-required, 
 
 Amounts are parsed as `Decimal`, stored as `NUMERIC(18,2)`, and values requiring more than two fractional digits are rejected rather than rounded. `INVOICE_TOTAL_TOLERANCE` defaults to `0.01`; subtotal-plus-tax is checked when both values are present. Repeated normalization of the same extraction reuses its canonical records. A newer extraction creates new provenance-linked records and preserves earlier records; review and correction workflows are not implemented yet.
 
+## Payment reconciliation
+
+Run the deterministic reconciliation after invoices and transactions are normalized:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/reconciliation/run \
+  -H 'Content-Type: application/json' \
+  -d '{"date_window_days":30}'
+curl "http://localhost:8000/api/v1/reconciliation/runs?limit=20&offset=0"
+curl "http://localhost:8000/api/v1/reconciliation/candidates?status=pending&limit=20&offset=0"
+curl "http://localhost:8000/api/v1/invoices/<invoice-id>/payments"
+curl "http://localhost:8000/api/v1/reconciliation/transactions/<transaction-id>/status"
+```
+
+The engine uses exact invoice references first. Vendor identity, exact amount, date proximity, and narration similarity provide supporting candidate evidence; narration similarity alone never causes an allocation. Unique explicit debit references may be automatically allocated. Ambiguous, amount/date-only, currency-conflicting, vendor-conflicting, credit/refund/reversal, and duplicate-reference matches remain unallocated for review. Scores rank candidates and are not probabilities.
+
+Review a candidate using `POST /api/v1/reconciliation/candidates/{candidate_id}/review` with `{"action":"approve"}`, `{"action":"reject"}`, or `{"action":"leave_unmatched"}`. Approval accepts an optional `allocated_amount`; all allocations are checked against both remaining balances inside a transaction. Direct reviewed allocations can be created with `POST /api/v1/reconciliation/allocations`. Decisions are stored in the audit history and original invoices and bank transactions are not modified.
+
+Each run records its algorithm version, status, timestamps, and summary. Repeated runs account for prior allocations and do not duplicate them. The current algorithm is deterministic and designed for the synthetic dataset; manual review remains necessary for uncertain matches.
+
+The synthetic dataset evaluation compares allocated invoice/transaction/amount edges with `canonical_data.json` ground truth. The current conservative baseline achieves 100% allocation precision and 98% recall, with zero false-positive allocations. One intentionally duplicated invoice reference remains for manual review.
+
+The canonical bank transaction schema has no structured `reversal_of` link. Phase 7 therefore excludes credit transactions and descriptions marked as refunds/reversals, but does not persist a formal link from a reversal to its original debit. Reconciliation currently locks all canonical invoice and bank transaction rows for a run; this is appropriate for the isolated demo dataset, but should be narrowed before larger imports.
+
 Canonical reads are paginated (`limit` 1–100, default 20; `offset` default 0). Invoice listing accepts `vendor_id`, `invoice_number`, and `currency`; transaction listing accepts `direction`, `currency`, `date_from`, `date_to`, and `source_document_id`. Each canonical record retains its source document and extraction IDs, and each bank transaction retains its CSV row number.
+
+## Anomaly detection
+
+Run deterministic anomaly rules after reconciliation so that payment allocation and unmatched-payment evidence is available:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/anomalies/detect \
+  -H 'Content-Type: application/json' \
+  -d '{"amount_tolerance":"0.01","minimum_vendor_history":8}'
+curl "http://localhost:8000/api/v1/anomalies?status=open&limit=20&offset=0"
+curl "http://localhost:8000/api/v1/anomalies?finding_type=duplicate_payment&severity=high"
+curl "http://localhost:8000/api/v1/anomalies/runs?limit=20&offset=0"
+curl "http://localhost:8000/api/v1/anomalies/<finding-id>"
+curl -X PATCH http://localhost:8000/api/v1/anomalies/<finding-id>/status \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"under_review","reviewer":"operator","note":"Reviewing source records"}'
+```
+
+Rules cover exact vendor/invoice-number/currency duplicate invoices, repeated equal-amount debits with the same explicit invoice reference when a later debit remains unallocated, referenced debit excess, supplier-like unmatched debits, unusual allocated payment amounts, persisted over-allocation, and unexplained narration-supported refunds/reversals. `amount_tolerance` is a non-negative `Decimal`; `minimum_vendor_history` requires at least eight prior same-currency allocated payments. The unusual-amount rule uses a historical median and median absolute deviation; when history is insufficient, the run summary reports the reason instead of inventing a baseline. No LLM is used.
+
+Every finding cites actual invoices, transactions, allocations, reconciliation candidates, vendors, documents, or extraction records. Findings are candidates, not fraud verdicts. Status `confirmed` means a reviewer confirmed the discrepancy, not that fraud was established. Status changes are audited; repeated runs deduplicate by rule/version/record IDs, preserve prior evidence and review status, and add a run occurrence snapshot rather than overwriting the finding.
+
+Retrieve paginated source evidence and the audit feed:
+
+```bash
+curl "http://localhost:8000/api/v1/anomalies/<finding-id>/evidence?limit=20&offset=0"
+curl "http://localhost:8000/api/v1/audit/events?limit=20&offset=0"
+curl "http://localhost:8000/api/v1/audit/events?event_type=finding.status_changed&entity_id=<finding-id>"
+```
+
+Evidence points to typed canonical/source records and preserves source document hashes and extraction versions when available. PDF citations are stored only when their snippets are verified against the cited page text; missing page references remain unset. CSV evidence retains original row numbers. Evidence rows are append-only through the ORM, and restrictive foreign keys prevent dangling source links.
+
+The audit API assembles events from existing finding status/evidence rows, candidate review events, and reconciliation/detection run records rather than duplicating them into a second event table. It supports `event_type` and `entity_id` filters and returns before/after status, reviewer/note, run summaries, and evidence/source references. This provides application-level traceability, not cryptographic or database-level tamper-proofing; direct database administrators can still alter records.
+
+The Phase 3 ground-truth evaluation detects the four labeled candidate scenarios (duplicate invoice, duplicate payment, amount mismatch, and unmatched supplier-like payment): each has precision 1.00, recall 1.00, and F1 1.00. There are zero false positives and zero false negatives in this dataset. Partial payments, split payments, multi-invoice payments, a clearly matched reversal, similar invoice numbers, equal-amount payments for different invoices, and routine utility debits are retained as negative controls. Overpayment, unusual-payment, and unexplained-refund/reversal metrics are not defined for this dataset because it has no labeled positive examples for those categories; focused rule tests cover their behavior.
+
+Known limitations: unmatched-payment detection requires a reconciliation candidate and explicit supplier/payment/invoice wording, so it intentionally omits routine unmatched debits. Amount-mismatch detection is scoped to an explicit-reference debit that exceeds a fully allocated single invoice; valid partial payments are not flagged. Unusual-payment detection currently evaluates amounts, not timing, and requires sufficient prior allocation history. Transaction evidence includes the source CSV row; a PDF page number is left unset when extraction provenance does not supply one. The canonical schema still has no structured `reversal_of` link; an equal-amount debit with the same explicit reference is treated as an explained reversal, while an unexplained credit is not classified as a refund unless its narration says so. The overpayment rule detects over-allocations already present in stored data; Phase 7 allocation checks prevent creating one through supported APIs.
 
 ## Local development
 
