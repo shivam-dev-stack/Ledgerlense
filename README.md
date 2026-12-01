@@ -4,7 +4,7 @@ LedgerLens is an AI-assisted financial investigation project for the Homingo Hac
 
 ## Current status
 
-Phases 1–11 are implemented: the application and database foundation, synthetic evaluation dataset, document upload/extraction, canonical normalization, deterministic reconciliation with audited candidate review, evidence-backed deterministic anomaly detection, the evidence/audit read layer, a bounded LangGraph investigation API, and persisted JSON/Markdown investigation reports. A user-facing investigation dashboard and authentication are not implemented.
+Phases 1–11 are implemented: the application and database foundation, synthetic evaluation dataset, document upload/extraction, canonical normalization, deterministic reconciliation with audited candidate review, evidence-backed deterministic anomaly detection, the evidence/audit read layer, a bounded LangGraph investigation API, and persisted JSON/Markdown investigation reports. The initial frontend dashboard is implemented as a synthetic-data preview; operational frontend workflows and authentication are not implemented.
 
 ## Generate the synthetic dataset
 
@@ -189,13 +189,16 @@ Requirements: Docker Compose, Node.js 20.9+, and Python 3.12+ (for running backe
 
    Alternatively, from the repository root, `docker compose up --build` starts the API and PostgreSQL. Apply migrations in a second terminal with `docker compose exec backend alembic upgrade head`.
 
-5. In another terminal, start the frontend:
+5. In another terminal, configure and start the frontend:
 
    ```bash
    cd frontend
    npm install
+   cp .env.example .env.local
    npm run dev
    ```
+
+Set `NEXT_PUBLIC_API_BASE_URL` in `frontend/.env.local` to the backend origin (default `http://localhost:8000`); the typed frontend API client adds `/api/v1`. The dashboard currently does not fetch backend data: all displayed dashboard values come from the isolated synthetic mock-data module and are labeled as demo data. Navigation destinations other than Overview are preview placeholders and do not implement upload, reconciliation, anomaly review, or investigation workflows.
 
 Open [http://localhost:3000](http://localhost:3000). The API documentation is at [http://localhost:8000/docs](http://localhost:8000/docs). Check application liveness at `GET /health` and PostgreSQL connectivity at `GET /health/db`. The existing versioned endpoint `GET /api/v1/health` is retained.
 
