@@ -27,6 +27,7 @@ const statusStyles: Record<string, string> = {
   Rejected: "border-slate-200 bg-slate-100 text-slate-700",
   "In progress": "border-sky-200 bg-sky-50 text-sky-800",
   "Under review": "border-sky-200 bg-sky-50 text-sky-800",
+  "Under Review": "border-sky-200 bg-sky-50 text-sky-800",
   Confirmed: "border-emerald-200 bg-emerald-50 text-emerald-800",
   Dismissed: "border-slate-200 bg-slate-100 text-slate-700",
   Resolved: "border-emerald-200 bg-emerald-50 text-emerald-800",

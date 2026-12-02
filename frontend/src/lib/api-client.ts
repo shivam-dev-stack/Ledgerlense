@@ -161,18 +161,94 @@ export interface CandidateReviewRequest {
   notes?: string;
 }
 
+export type FindingType =
+  | "duplicate_invoice"
+  | "duplicate_payment"
+  | "amount_mismatch"
+  | "unmatched_payment"
+  | "unusual_payment"
+  | "overpayment"
+  | "refund_or_reversal_review";
+export type FindingSeverity = "low" | "medium" | "high" | "critical";
+export type FindingStatus =
+  | "open"
+  | "under_review"
+  | "confirmed"
+  | "dismissed"
+  | "resolved";
+
+export interface FindingEvidence {
+  id: string;
+  source_type:
+    | "vendor"
+    | "invoice"
+    | "bank_transaction"
+    | "payment_allocation"
+    | "document"
+    | "document_extraction"
+    | "reconciliation_candidate"
+    | "reconciliation_run"
+    | "anomaly_detection_run";
+  source_entity_type: string;
+  source_entity_id: string;
+  evidence_type:
+    | "vendor"
+    | "invoice"
+    | "bank_transaction"
+    | "payment_allocation"
+    | "source_document"
+    | "source_pdf_page"
+    | "source_csv_row"
+    | "extraction_result"
+    | "reconciliation_candidate"
+    | "reconciliation_run"
+    | "anomaly_detection_run"
+    | "detection_rule_output";
+  vendor_id: string | null;
+  invoice_id: string | null;
+  bank_transaction_id: string | null;
+  payment_allocation_id: string | null;
+  document_id: string | null;
+  document_extraction_id: string | null;
+  reconciliation_candidate_id: string | null;
+  reconciliation_run_id: string | null;
+  anomaly_detection_run_id: string | null;
+  source_document_id: string | null;
+  source_extraction_id: string | null;
+  source_document_hash: string | null;
+  source_extraction_version: number | null;
+  description: string;
+  source_field: string | null;
+  page_number: number | null;
+  source_row_number: number | null;
+  quoted_text: string | null;
+  structured_data: Record<string, unknown> | null;
+  expected_value: string | null;
+  observed_value: string | null;
+  created_at: string;
+}
+
+export interface FindingStatusEvent {
+  id: string;
+  from_status: FindingStatus;
+  to_status: FindingStatus;
+  reviewer: string;
+  note: string | null;
+  changed_at: string;
+}
+
+export interface FindingOccurrence {
+  id: string;
+  detection_run_id: string;
+  context_snapshot: Record<string, unknown>;
+  observed_at: string;
+}
+
 export interface Finding {
   id: string;
-  finding_type:
-    | "duplicate_invoice"
-    | "duplicate_payment"
-    | "amount_mismatch"
-    | "unmatched_payment"
-    | "unusual_payment"
-    | "overpayment"
-    | "refund_or_reversal_review";
-  severity: "low" | "medium" | "high" | "critical";
-  status: "open" | "under_review" | "confirmed" | "dismissed" | "resolved";
+  finding_type: FindingType;
+  severity: FindingSeverity;
+  status: FindingStatus;
   title: string;
   description: string;
   vendor_id: string | null;
@@ -185,9 +261,17 @@ export interface Finding {
   evidence_summary: Record<string, unknown>;
   created_at: string;
   updated_at: string;
-  evidence: Record<string, unknown>[];
-  status_events: Record<string, unknown>[];
-  occurrences: Record<string, unknown>[];
+  evidence: FindingEvidence[];
+  status_events: FindingStatusEvent[];
+  occurrences: FindingOccurrence[];
+}
+
+export type FindingEvidencePage = PaginatedResponse<FindingEvidence>;
+
+export interface FindingStatusUpdate {
+  status: FindingStatus;
+  reviewer?: string;
+  note?: string;
 }
 
 export interface Investigation {
@@ -321,12 +405,73 @@ export const apiClient = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  patch: <T>(path: string, body: unknown) =>
+    request<T>(path, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   postForm: <T>(path: string, formData: FormData) =>
     request<T>(path, {
       method: "POST",
       body: formData,
     }),
 };
+
+export function getFindings({
+  limit = 20,
+  offset = 0,
+  findingType,
+  severity,
+  status,
+}: {
+  limit?: number;
+  offset?: number;
+  findingType?: FindingType;
+  severity?: FindingSeverity;
+  status?: FindingStatus;
+} = {}): Promise<PaginatedResponse<Finding>> {
+  const query = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  if (findingType) query.set("finding_type", findingType);
+  if (severity) query.set("severity", severity);
+  if (status) query.set("status", status);
+  return apiClient.get(`anomalies?${query.toString()}`);
+}
+
+export function getFinding(findingId: string): Promise<Finding> {
+  return apiClient.get(`anomalies/${encodeURIComponent(findingId)}`);
+}
+
+export function getFindingEvidence({
+  findingId,
+  limit = 20,
+  offset = 0,
+}: {
+  findingId: string;
+  limit?: number;
+  offset?: number;
+}): Promise<FindingEvidencePage> {
+  const query = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiClient.get(
+    `anomalies/${encodeURIComponent(findingId)}/evidence?${query.toString()}`,
+  );
+}
+
+export function updateFindingStatus(
+  findingId: string,
+  requestBody: FindingStatusUpdate,
+): Promise<Finding> {
+  return apiClient.patch(
+    `anomalies/${encodeURIComponent(findingId)}/status`,
+    requestBody,
+  );
+}
 
 export function getDocuments({
   limit = 20,

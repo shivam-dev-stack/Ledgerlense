@@ -44,6 +44,7 @@ import {
   type ReconciliationRun,
   type TransactionAllocationStatus,
 } from "@/lib/api-client";
+import { formatCurrencyAmount } from "@/lib/formatters";
 
 const RUN_PAGE_SIZE = 20;
 const CANDIDATE_PAGE_SIZE = 20;
@@ -78,35 +79,6 @@ function formatStatus(status: string) {
     .split("_")
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(" ");
-}
-
-function formatMoney(value: string, currency: string) {
-  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
-  if (!match || (match[3]?.length ?? 0) > 2) return `${value} ${currency}`;
-
-  const [, sign, whole, rawFraction = ""] = match;
-  const cents = rawFraction.padEnd(2, "0");
-  const amount = BigInt(`${sign}${whole}`);
-  const formatter = new Intl.NumberFormat(undefined, {
-    style: "currency",
-    currency,
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  });
-  const parts = formatter.formatToParts(amount);
-  const lastIntegerIndex = parts.findLastIndex((part) => part.type === "integer");
-  const decimal =
-    new Intl.NumberFormat(undefined)
-      .formatToParts(1.1)
-      .find((part) => part.type === "decimal")?.value ?? ".";
-
-  return parts
-    .map(
-      (part, index) =>
-        part.value +
-        (index === lastIntegerIndex ? `${decimal}${cents}` : ""),
-    )
-    .join("");
 }
 
 function summaryCount(run: ReconciliationRun, key: string) {
@@ -250,7 +222,8 @@ function ReviewActions({
           />
           {candidate.proposed_amount ? (
             <span className="mt-1 block font-normal text-muted-foreground">
-              Suggested: {formatMoney(candidate.proposed_amount, candidate.currency)}
+              Suggested:{" "}
+              {formatCurrencyAmount(candidate.proposed_amount, candidate.currency)}
             </span>
           ) : null}
         </label>
@@ -374,7 +347,7 @@ function CandidateCard({
                 {invoice.invoice_number} · {formatDate(invoice.invoice_date)}
               </p>
               <p className="mt-2 text-sm font-semibold tabular-nums">
-                {formatMoney(invoice.total_amount, invoice.currency)}
+                {formatCurrencyAmount(invoice.total_amount, invoice.currency)}
               </p>
               {invoicePayments ? (
                 <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -383,7 +356,7 @@ function CandidateCard({
                   />
                   <span className="text-xs text-muted-foreground">
                     Current paid:{" "}
-                    {formatMoney(
+                    {formatCurrencyAmount(
                       invoicePayments.allocated_amount,
                       invoicePayments.currency,
                     )}
@@ -402,7 +375,7 @@ function CandidateCard({
                         transaction {allocation.bank_transaction_id.slice(0, 8)}
                       </span>
                       <span className="font-medium tabular-nums">
-                        {formatMoney(
+                        {formatCurrencyAmount(
                           allocation.allocated_amount,
                           allocation.currency,
                         )}
@@ -428,7 +401,7 @@ function CandidateCard({
             Bank transaction
           </p>
           <p className="mt-2 text-sm font-semibold tabular-nums">
-            {formatMoney(transaction.amount, transaction.currency)}{" "}
+            {formatCurrencyAmount(transaction.amount, transaction.currency)}{" "}
             <span className="font-normal text-muted-foreground">
               · {formatStatus(transaction.direction)}
             </span>
@@ -449,7 +422,7 @@ function CandidateCard({
             />
             <span className="text-xs text-muted-foreground">
               Current remaining:{" "}
-              {formatMoney(
+              {formatCurrencyAmount(
                 transactionStatus.remaining_amount,
                 transactionStatus.currency,
               )}
