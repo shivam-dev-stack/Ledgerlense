@@ -5,10 +5,32 @@ export interface PaginatedResponse<T> {
   offset: number;
 }
 
+export type DocumentType = "invoice_pdf" | "bank_statement_csv";
+export type DocumentProcessingStatus =
+  | "uploaded"
+  | "queued"
+  | "processing"
+  | "completed"
+  | "failed";
+
+export interface DocumentMetadata {
+  id: string;
+  original_filename: string;
+  document_type: DocumentType;
+  file_size: number;
+  mime_type: string;
+  sha256_hash: string;
+  processing_status: DocumentProcessingStatus;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Vendor {
   id: string;
   display_name: string;
   normalized_name: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Invoice {
@@ -18,9 +40,23 @@ export interface Invoice {
   invoice_date: string;
   due_date: string | null;
   currency: string;
+  subtotal: string | null;
+  tax_amount: string | null;
   total_amount: string;
   source_document_id: string;
   extraction_id: string;
+  created_at: string;
+  updated_at: string;
+  items: InvoiceItem[];
+}
+
+export interface InvoiceItem {
+  id: string;
+  description: string | null;
+  quantity: string | null;
+  unit_price: string | null;
+  tax_amount: string | null;
+  line_total: string | null;
 }
 
 export interface BankTransaction {
@@ -34,6 +70,7 @@ export interface BankTransaction {
   source_document_id: string;
   extraction_id: string;
   source_row_number: number;
+  created_at: string;
 }
 
 export interface ReconciliationRun {
@@ -46,9 +83,94 @@ export interface ReconciliationRun {
   error_details: Record<string, unknown> | null;
 }
 
+export interface ReconciliationCandidate {
+  id: string;
+  reconciliation_run_id: string;
+  invoice_id: string | null;
+  bank_transaction_id: string;
+  proposed_amount: string | null;
+  currency: string;
+  matching_reasons: string[];
+  matching_rule: string;
+  matching_score: number;
+  ambiguity_warnings: string[];
+  status: "pending" | "allocated" | "rejected" | "left_unmatched";
+  created_at: string;
+  review_events: CandidateReviewEvent[];
+}
+
+export interface CandidateReviewEvent {
+  id: string;
+  action: "approved" | "rejected" | "left_unmatched";
+  reviewer: string;
+  notes: string | null;
+  allocation_id: string | null;
+  created_at: string;
+}
+
+export interface InvoicePayment {
+  invoice_id: string;
+  invoice_amount: string;
+  allocated_amount: string;
+  remaining_amount: string;
+  currency: string;
+  payment_status:
+    | "unpaid"
+    | "partially_paid"
+    | "paid"
+    | "overpaid"
+    | "requires_review";
+  allocations: PaymentAllocation[];
+}
+
+export interface PaymentAllocation {
+  id: string;
+  invoice_id: string;
+  bank_transaction_id: string;
+  allocated_amount: string;
+  currency: string;
+  allocation_type: "automatic" | "approved" | "manual";
+  reconciliation_run_id: string;
+  created_at: string;
+}
+
+export interface TransactionAllocationStatus {
+  bank_transaction_id: string;
+  transaction_amount: string;
+  allocated_amount: string;
+  remaining_amount: string;
+  currency: string;
+  allocation_status:
+    | "fully_allocated"
+    | "partially_allocated"
+    | "unallocated"
+    | "requires_review";
+}
+
+export interface CandidateReviewResponse {
+  candidate: ReconciliationCandidate;
+  event_id: string;
+  action: "approved" | "rejected" | "left_unmatched";
+  allocation: PaymentAllocation | null;
+}
+
+export interface CandidateReviewRequest {
+  action: "approve" | "reject" | "leave_unmatched";
+  allocated_amount?: string;
+  reviewer?: string;
+  notes?: string;
+}
+
 export interface Finding {
   id: string;
-  finding_type: string;
+  finding_type:
+    | "duplicate_invoice"
+    | "duplicate_payment"
+    | "amount_mismatch"
+    | "unmatched_payment"
+    | "unusual_payment"
+    | "overpayment"
+    | "refund_or_reversal_review";
   severity: "low" | "medium" | "high" | "critical";
   status: "open" | "under_review" | "confirmed" | "dismissed" | "resolved";
   title: string;
@@ -56,7 +178,16 @@ export interface Finding {
   vendor_id: string | null;
   invoice_id: string | null;
   bank_transaction_id: string | null;
+  reconciliation_run_id: string | null;
+  detection_run_id: string;
+  rule_id: string;
+  rule_version: string;
+  evidence_summary: Record<string, unknown>;
   created_at: string;
+  updated_at: string;
+  evidence: Record<string, unknown>[];
+  status_events: Record<string, unknown>[];
+  occurrences: Record<string, unknown>[];
 }
 
 export interface Investigation {
@@ -64,14 +195,30 @@ export interface Investigation {
   user_question: string;
   status: "running" | "completed" | "failed";
   related_finding_ids: string[];
+  workflow_version: string;
+  model_name: string;
+  final_report: Record<string, unknown> | null;
+  execution_metadata: Record<string, unknown>;
+  error_summary: Record<string, unknown> | null;
   started_at: string;
   completed_at: string | null;
+}
+
+export interface DashboardData {
+  invoiceCount: number;
+  transactionCount: number;
+  reconciliationRuns: ReconciliationRun[];
+  openFindings: Finding[];
+  openFindingCount: number;
+  investigations: Investigation[];
 }
 
 export class ApiError extends Error {
   constructor(
     message: string,
     public readonly status: number,
+    public readonly code?: string,
+    public readonly documentId?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -79,15 +226,13 @@ export class ApiError extends Error {
 }
 
 function getApiBaseUrl(): string {
-  const configuredUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.trim();
-  if (!configuredUrl) {
+  if (!process.env.NEXT_PUBLIC_API_BASE_URL?.trim()) {
     throw new Error(
-      "NEXT_PUBLIC_API_BASE_URL is not configured. Set it in the frontend environment.",
+      "NEXT_PUBLIC_API_BASE_URL is not configured. Set it in the frontend environment and restart Next.js.",
     );
   }
 
-  const baseUrl = configuredUrl.replace(/\/+$/, "");
-  return baseUrl.endsWith("/api/v1") ? baseUrl : `${baseUrl}/api/v1`;
+  return "/backend";
 }
 
 async function request<T>(
@@ -97,27 +242,71 @@ async function request<T>(
   const normalizedPath = path.replace(/^\/+/, "");
   const headers = new Headers(init?.headers);
   headers.set("Accept", "application/json");
-  const response = await fetch(`${getApiBaseUrl()}/${normalizedPath}`, {
-    ...init,
-    headers,
-  });
+  const apiBaseUrl = getApiBaseUrl();
+  let response: Response;
+
+  try {
+    response = await fetch(`${apiBaseUrl}/${normalizedPath}`, {
+      ...init,
+      headers,
+    });
+  } catch {
+    throw new Error(
+      "Could not connect to the LedgerLens API. Check the backend service and API URL.",
+    );
+  }
 
   if (!response.ok) {
     let message = `API request failed with status ${response.status}`;
+    let code: string | undefined;
+    let documentId: string | undefined;
     try {
       const body: unknown = await response.json();
       if (
         typeof body === "object" &&
         body !== null &&
         "detail" in body &&
-        typeof body.detail === "string"
+        Array.isArray(body.detail)
       ) {
-        message = body.detail;
+        const validationMessages = body.detail
+          .flatMap((item) =>
+            typeof item === "object" &&
+            item !== null &&
+            "msg" in item &&
+            typeof item.msg === "string"
+              ? [item.msg]
+              : [],
+          )
+          .join("; ");
+        if (validationMessages) message = validationMessages;
+      }
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "detail" in body
+      ) {
+        const detail = body.detail;
+        if (typeof detail === "string") {
+          message = detail;
+        } else if (typeof detail === "object" && detail !== null) {
+          if ("message" in detail && typeof detail.message === "string") {
+            message = detail.message;
+          }
+          if ("code" in detail && typeof detail.code === "string") {
+            code = detail.code;
+          }
+          if (
+            "document_id" in detail &&
+            typeof detail.document_id === "string"
+          ) {
+            documentId = detail.document_id;
+          }
+        }
       }
     } catch {
-      // Keep the HTTP status message when an error response is not JSON.
+      // Use the status message for non-JSON error responses.
     }
-    throw new ApiError(message, response.status);
+    throw new ApiError(message, response.status, code, documentId);
   }
 
   return (await response.json()) as T;
@@ -126,18 +315,155 @@ async function request<T>(
 export const apiClient = {
   get: <T>(path: string, init?: Omit<RequestInit, "method">) =>
     request<T>(path, { ...init, method: "GET" }),
-  post: <T>(
-    path: string,
-    body: unknown,
-    init?: Omit<RequestInit, "method" | "body">,
-  ) => {
-    const headers = new Headers(init?.headers);
-    headers.set("Content-Type", "application/json");
-    return request<T>(path, {
-      ...init,
+  post: <T>(path: string, body: unknown) =>
+    request<T>(path, {
       method: "POST",
-      headers,
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    });
-  },
+    }),
+  postForm: <T>(path: string, formData: FormData) =>
+    request<T>(path, {
+      method: "POST",
+      body: formData,
+    }),
 };
+
+export function getDocuments({
+  limit = 20,
+  offset = 0,
+}: {
+  limit?: number;
+  offset?: number;
+} = {}): Promise<PaginatedResponse<DocumentMetadata>> {
+  const query = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiClient.get(`documents?${query.toString()}`);
+}
+
+export function getReconciliationRuns({
+  limit = 20,
+  offset = 0,
+}: {
+  limit?: number;
+  offset?: number;
+} = {}): Promise<PaginatedResponse<ReconciliationRun>> {
+  const query = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiClient.get(`reconciliation/runs?${query.toString()}`);
+}
+
+export function startReconciliation(
+  dateWindowDays: number,
+): Promise<ReconciliationRun> {
+  return apiClient.post("reconciliation/run", {
+    date_window_days: dateWindowDays,
+  });
+}
+
+export function getReconciliationRun(
+  runId: string,
+): Promise<ReconciliationRun> {
+  return apiClient.get(`reconciliation/runs/${encodeURIComponent(runId)}`);
+}
+
+export function getReconciliationCandidates({
+  runId,
+  limit = 20,
+  offset = 0,
+}: {
+  runId: string;
+  limit?: number;
+  offset?: number;
+}): Promise<PaginatedResponse<ReconciliationCandidate>> {
+  const query = new URLSearchParams({
+    run_id: runId,
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiClient.get(`reconciliation/candidates?${query.toString()}`);
+}
+
+export function reviewReconciliationCandidate(
+  candidateId: string,
+  requestBody: CandidateReviewRequest,
+): Promise<CandidateReviewResponse> {
+  return apiClient.post(
+    `reconciliation/candidates/${encodeURIComponent(candidateId)}/review`,
+    requestBody,
+  );
+}
+
+export function getInvoice(invoiceId: string): Promise<Invoice> {
+  return apiClient.get(`invoices/${encodeURIComponent(invoiceId)}`);
+}
+
+export function getBankTransaction(
+  transactionId: string,
+): Promise<BankTransaction> {
+  return apiClient.get(`transactions/${encodeURIComponent(transactionId)}`);
+}
+
+export function getInvoicePayments(
+  invoiceId: string,
+): Promise<InvoicePayment> {
+  return apiClient.get(
+    `invoices/${encodeURIComponent(invoiceId)}/payments`,
+  );
+}
+
+export function getTransactionAllocationStatus(
+  transactionId: string,
+): Promise<TransactionAllocationStatus> {
+  return apiClient.get(
+    `reconciliation/transactions/${encodeURIComponent(transactionId)}/status`,
+  );
+}
+
+export async function uploadDocument(file: File): Promise<DocumentMetadata> {
+  const extension = file.name.split(".").pop()?.toLowerCase();
+  const contentType =
+    extension === "pdf"
+      ? "application/pdf"
+      : extension === "csv"
+        ? "text/csv"
+        : "";
+  if (!contentType) {
+    throw new Error("Choose a PDF invoice or CSV bank statement.");
+  }
+
+  const formData = new FormData();
+  formData.append("file", new Blob([file], { type: contentType }), file.name);
+  return apiClient.postForm("documents/upload", formData);
+}
+
+export async function getDashboardData(): Promise<DashboardData> {
+  const [invoices, transactions, runs, findings, investigations] =
+    await Promise.all([
+      apiClient.get<PaginatedResponse<Invoice>>("invoices?limit=1&offset=0"),
+      apiClient.get<PaginatedResponse<BankTransaction>>(
+        "transactions?limit=1&offset=0",
+      ),
+      apiClient.get<PaginatedResponse<ReconciliationRun>>(
+        "reconciliation/runs?limit=3&offset=0",
+      ),
+      apiClient.get<PaginatedResponse<Finding>>(
+        "anomalies?status=open&limit=5&offset=0",
+      ),
+      apiClient.get<PaginatedResponse<Investigation>>(
+        "investigations?limit=3&offset=0",
+      ),
+    ]);
+
+  return {
+    invoiceCount: invoices.total,
+    transactionCount: transactions.total,
+    reconciliationRuns: runs.items,
+    openFindings: findings.items,
+    openFindingCount: findings.total,
+    investigations: investigations.items,
+  };
+}

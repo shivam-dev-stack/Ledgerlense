@@ -297,6 +297,25 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
                 constraint["name"]
                 for constraint in inspector.get_unique_constraints("bank_transactions")
             }
+            assert "fk_payment_allocations_run_id" in {
+                foreign_key["name"]
+                for foreign_key in inspector.get_foreign_keys("payment_allocations")
+            }
+            assert {
+                "fk_reconciliation_candidates_run_id",
+                "fk_reconciliation_candidates_transaction_id",
+            } <= {
+                foreign_key["name"]
+                for foreign_key in inspector.get_foreign_keys(
+                    "reconciliation_candidates"
+                )
+            }
+            assert "fk_candidate_review_events_candidate_id" in {
+                foreign_key["name"]
+                for foreign_key in inspector.get_foreign_keys(
+                    "candidate_review_events"
+                )
+            }
             evidence_checks = {
                 constraint["name"]
                 for constraint in inspector.get_check_constraints("finding_evidence")

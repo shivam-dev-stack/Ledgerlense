@@ -26,8 +26,8 @@ export function ComingSoonPage({
             This section is not available in the preview
           </h2>
           <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
-            The dashboard is currently a frontend demo. This area will connect
-            to LedgerLens workflows in a later phase.
+            This workflow is planned for a later phase. Document upload and
+            listing are available in the Documents section.
           </p>
           <Link
             className={buttonVariants({

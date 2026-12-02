@@ -1,3 +1,4 @@
+// Demo-only fixture. Keep it out of the live dashboard runtime.
 export type MockSeverity = "high" | "medium" | "low";
 export type MockStatus =
   | "Needs review"

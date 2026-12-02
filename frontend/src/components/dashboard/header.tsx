@@ -64,11 +64,11 @@ export function Header({ onMenuClick }: HeaderProps) {
           <Bell aria-hidden="true" />
         </Button>
         <div
-          aria-label="Demo workspace"
+          aria-label="LedgerLens workspace"
           className="ml-1 flex size-8 items-center justify-center rounded-full bg-emerald-100 text-xs font-semibold text-emerald-800"
-          title="Demo workspace"
+          title="LedgerLens workspace"
         >
-          DL
+          LL
         </div>
       </div>
     </header>

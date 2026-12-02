@@ -88,7 +88,7 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(
             ["reconciliation_run_id"],
             ["reconciliation_runs.id"],
-            name="fk_payment_allocations_reconciliation_run_id_reconciliation_runs",
+            name="fk_payment_allocations_run_id",
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id"),
@@ -145,7 +145,7 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(
             ["reconciliation_run_id"],
             ["reconciliation_runs.id"],
-            name="fk_reconciliation_candidates_reconciliation_run_id_reconciliation_runs",
+            name="fk_reconciliation_candidates_run_id",
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
@@ -157,7 +157,7 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(
             ["bank_transaction_id"],
             ["bank_transactions.id"],
-            name="fk_reconciliation_candidates_bank_transaction_id_bank_transactions",
+            name="fk_reconciliation_candidates_transaction_id",
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id"),
@@ -199,7 +199,7 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(
             ["candidate_id"],
             ["reconciliation_candidates.id"],
-            name="fk_candidate_review_events_candidate_id_reconciliation_candidates",
+            name="fk_candidate_review_events_candidate_id",
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
