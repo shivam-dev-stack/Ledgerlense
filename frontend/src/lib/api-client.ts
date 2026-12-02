@@ -274,18 +274,54 @@ export interface FindingStatusUpdate {
   note?: string;
 }
 
+export type InvestigationStatus = "running" | "completed" | "failed";
+
+export interface InvestigationMaterialClaim {
+  statement: string;
+  evidence_ids: string[];
+  record_ids: string[];
+}
+
+export interface InvestigationFindingReviewed {
+  finding_id: string;
+  status: FindingStatus;
+  assessment: string;
+}
+
+export interface InvestigationEvidenceExamined {
+  evidence_id: string;
+  relevance: string;
+}
+
+export interface InvestigationSynthesis {
+  summary: InvestigationMaterialClaim;
+  findings_reviewed: InvestigationFindingReviewed[];
+  evidence_examined: InvestigationEvidenceExamined[];
+  observations: InvestigationMaterialClaim[];
+  possible_explanations: InvestigationMaterialClaim[];
+  unverified_hypotheses: InvestigationMaterialClaim[];
+  unresolved_questions: string[];
+  recommended_human_review_actions: string[];
+  limitations: string[];
+}
+
 export interface Investigation {
   id: string;
   user_question: string;
-  status: "running" | "completed" | "failed";
+  status: InvestigationStatus;
   related_finding_ids: string[];
   workflow_version: string;
   model_name: string;
-  final_report: Record<string, unknown> | null;
+  final_report: InvestigationSynthesis | null;
   execution_metadata: Record<string, unknown>;
   error_summary: Record<string, unknown> | null;
   started_at: string;
   completed_at: string | null;
+}
+
+export interface InvestigationCreateRequest {
+  user_question: string;
+  finding_ids?: string[];
 }
 
 export interface DashboardData {
@@ -470,6 +506,37 @@ export function updateFindingStatus(
   return apiClient.patch(
     `anomalies/${encodeURIComponent(findingId)}/status`,
     requestBody,
+  );
+}
+
+export function getInvestigations({
+  limit = 20,
+  offset = 0,
+  status,
+}: {
+  limit?: number;
+  offset?: number;
+  status?: InvestigationStatus;
+} = {}): Promise<PaginatedResponse<Investigation>> {
+  const query = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  if (status) query.set("status", status);
+  return apiClient.get(`investigations?${query.toString()}`);
+}
+
+export function createInvestigation(
+  requestBody: InvestigationCreateRequest,
+): Promise<Investigation> {
+  return apiClient.post("investigations", requestBody);
+}
+
+export function getInvestigation(
+  investigationId: string,
+): Promise<Investigation> {
+  return apiClient.get(
+    `investigations/${encodeURIComponent(investigationId)}`,
   );
 }
 

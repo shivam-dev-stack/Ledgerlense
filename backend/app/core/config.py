@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     upload_dir: Path = Path("./storage/uploads")
     max_upload_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: int = Field(default=30, gt=0, le=300)
     invoice_extraction_prompt_version: str = "invoice-v1"
     invoice_total_tolerance: Decimal = Field(default=Decimal("0.01"), ge=0)
