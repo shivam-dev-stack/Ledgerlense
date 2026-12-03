@@ -34,6 +34,7 @@ import {
   type Investigation,
   type InvestigationStatus,
 } from "@/lib/api-client";
+import { getInvestigationStatusPresentation } from "@/lib/investigation-status.ts";
 
 const PAGE_SIZE = 20;
 const FINDING_CHOICE_LIMIT = 100;
@@ -41,6 +42,9 @@ const MAX_FINDING_IDS = 50;
 
 const INVESTIGATION_STATUSES: InvestigationStatus[] = [
   "running",
+  "completed_with_evidence",
+  "completed_insufficient_evidence",
+  "partially_investigated",
   "completed",
   "failed",
 ];
@@ -69,7 +73,25 @@ function requestError(error: unknown) {
     : "The investigation request could not be completed.";
 }
 
+function metadataCount(metadata: Record<string, unknown>, key: string) {
+  const value = metadata[key];
+  return typeof value === "number" && Number.isFinite(value)
+    ? value.toLocaleString()
+    : null;
+}
+
 function InvestigationRow({ investigation }: { investigation: Investigation }) {
+  const statusPresentation = getInvestigationStatusPresentation(
+    investigation.status,
+  );
+  const toolCallCount = metadataCount(
+    investigation.execution_metadata,
+    "tool_call_count",
+  );
+  const evidenceCount = metadataCount(
+    investigation.execution_metadata,
+    "evidence_count",
+  );
   return (
     <li>
       <Link
@@ -101,6 +123,16 @@ function InvestigationRow({ investigation }: { investigation: Investigation }) {
               {" · "}
               {investigation.model_name} · {investigation.workflow_version}
             </span>
+            <span className="mt-1 block text-xs text-muted-foreground">
+              {toolCallCount !== null
+                ? `${toolCallCount} tool calls`
+                : "Tool count unavailable"}
+              {" · "}
+              {evidenceCount !== null
+                ? `${evidenceCount} evidence records retrieved`
+                : "Evidence count unavailable"}
+            </span>
+            <span className="sr-only">{statusPresentation.description}</span>
             {investigation.final_report?.summary.statement ? (
               <span className="mt-2 line-clamp-2 block text-xs leading-relaxed text-slate-700">
                 {investigation.final_report.summary.statement}
@@ -110,7 +142,7 @@ function InvestigationRow({ investigation }: { investigation: Investigation }) {
         </span>
         <StatusBadge
           className="ml-12 w-fit shrink-0 sm:ml-0"
-          status={formatStatus(investigation.status)}
+          status={statusPresentation.label}
         />
       </Link>
     </li>
@@ -521,7 +553,7 @@ export default function InvestigationsPage() {
                   <option value="">All statuses</option>
                   {INVESTIGATION_STATUSES.map((item) => (
                     <option key={item} value={item}>
-                      {formatStatus(item)}
+                      {getInvestigationStatusPresentation(item).label}
                     </option>
                   ))}
                 </select>
@@ -567,7 +599,7 @@ export default function InvestigationsPage() {
                 <EmptyState
                   description={
                     status
-                      ? `No investigations have status ${formatStatus(status)}.`
+                      ? `No investigations have status ${getInvestigationStatusPresentation(status).label}.`
                       : "Start an investigation to see its persisted status, findings, and workflow result here."
                   }
                   icon={SearchCheck}

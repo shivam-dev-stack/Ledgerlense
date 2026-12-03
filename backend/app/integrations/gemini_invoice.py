@@ -55,7 +55,19 @@ def extract_invoice_json(
             ),
         )
     except (errors.APIError, httpx.HTTPError, TimeoutError) as exc:
-        logger.warning("Gemini invoice extraction failed (%s)", type(exc).__name__)
+        if isinstance(exc, errors.APIError):
+            logger.warning(
+                "Gemini invoice extraction failed: status=%s message=%s",
+                exc.code,
+                exc.message,
+            )
+        else:
+            logger.warning(
+                "Gemini invoice extraction failed: type=%s message=%s",
+                type(exc).__name__,
+                str(exc)[:500],
+            )
+
         raise GeminiUnavailableError("provider_error") from exc
     finally:
         client.close()

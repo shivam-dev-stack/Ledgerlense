@@ -273,11 +273,11 @@ The workflow does not run reconciliation or anomaly detection. It investigates f
 
 Gemini is used only to create a structured investigation plan and synthesize investigation results from retrieved data. Both outputs are Pydantic-validated; invalid output is retried once with validation feedback, then fails in a controlled way. Planner IDs must belong to the supplied finding catalog, requested IDs must be preserved, and all tool calls must use the allowlist and configured bounds.
 
-The structured investigation synthesis distinguishes verified observations, possible explanations, and unverified hypotheses. Material claims must cite retrieved evidence or canonical record IDs. The validator rejects unavailable references, changed finding statuses, and prohibited fraud assertions. Model confidence is not treated as a calibrated probability.
+The structured investigation synthesis distinguishes verified observations, possible explanations, and unverified hypotheses. Each material claim must cite at least one canonical record ID returned by a read-only tool or a retrieved finding; an ID merely linked by a finding or listed as not found is not accepted. Evidence citations must also belong to the retrieved evidence set. The synthesis compares amounts only in relevant currency/direction/allocation context, examines available dates, and treats equal or similar amounts as insufficient proof of duplicate payments. Gemini does not perform monetary arithmetic: quantified exposure is included only when a deterministic value is already present in retrieved data. Missing or conflicting records must be stated, and unsupported cases explicitly conclude that no financial conclusion can be established. The validator rejects unavailable/unretrieved citations, changed finding statuses, and prohibited fraud assertions. Model confidence is not treated as a calibrated probability.
 
 ### 4.2 Allowlisted tools
 
-Tools retrieve finding details, finding evidence, invoice details, bank transaction details, payment allocations, vendor payment history, and related-transaction comparisons. Inputs are derived from retrieved finding/evidence references and validated before querying. Tool results contain compact structured data and record IDs rather than ORM objects or document contents.
+Tools retrieve finding details and evidence, linked invoices and bank transactions, payment allocations, reconciliation runs/candidates, vendor invoice/payment context, and related-transaction comparisons. Inputs are derived from retrieved finding/evidence references and validated before querying. Queries use deterministic ordering and bounded result sets; missing IDs are reported as missing, never as returned records. Tool results contain compact structured data and canonical record IDs rather than ORM objects or document contents.
 
 ### 4.3 Persistence and audit
 
@@ -310,7 +310,7 @@ flowchart TD
 ### Workflow Constraints
 
 - The API executes the graph synchronously; no queue, worker, or checkpoint store is used.
-- The graph has a configured recursion limit, finding/evidence/tool-call bounds, and controlled terminal failure routing.
+- The graph has a configured recursion limit, finding/evidence/tool-call bounds, and controlled terminal failure routing. Synthesis is blocked unless each selected finding has at least one retrieved financial record; persisted execution metadata records per-call result counts and per-finding financial-record counts.
 - Structured planning and synthesis outputs are validated, including record/evidence references.
 - Successful, failed, and provider-error outcomes are persisted; lifecycle events are available through the audit feed.
 - Reports do not change finding status or canonical financial records.

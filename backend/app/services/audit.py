@@ -20,6 +20,7 @@ from app.models import (
     ReconciliationRun,
 )
 from app.schemas.anomaly import AuditEventRead
+from app.schemas.investigation import COMPLETED_INVESTIGATION_STATUSES
 from app.services.anomaly_detection import AnomalyDetectionPersistenceError
 
 
@@ -297,10 +298,15 @@ def list_audit_events(
             )
             if investigation.completed_at is None:
                 continue
+            event_status = (
+                "completed"
+                if investigation.status in COMPLETED_INVESTIGATION_STATUSES
+                else investigation.status
+            )
             events.append(
                 _event(
                     event_id=investigation.id,
-                    event_type=f"investigation.{investigation.status}",
+                    event_type=f"investigation.{event_status}",
                     entity_type="investigation",
                     entity_id=investigation.id,
                     occurred_at=investigation.completed_at,

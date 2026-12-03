@@ -274,7 +274,13 @@ export interface FindingStatusUpdate {
   note?: string;
 }
 
-export type InvestigationStatus = "running" | "completed" | "failed";
+export type InvestigationStatus =
+  | "running"
+  | "completed"
+  | "completed_with_evidence"
+  | "completed_insufficient_evidence"
+  | "partially_investigated"
+  | "failed";
 
 export interface InvestigationMaterialClaim {
   statement: string;

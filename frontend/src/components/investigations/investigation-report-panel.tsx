@@ -26,6 +26,10 @@ import {
   type InvestigationReportFindingAnalysis,
   type InvestigationStatus,
 } from "@/lib/api-client";
+import {
+  canGenerateInvestigationReport,
+  getInvestigationStatusPresentation,
+} from "@/lib/investigation-status";
 import { formatCurrencyAmount } from "@/lib/formatters";
 
 const SEVERITIES = ["critical", "high", "medium", "low"] as const;
@@ -270,7 +274,7 @@ export function InvestigationReportPanel({
               Immutable snapshot generated from the completed investigation.
             </CardDescription>
           </div>
-          {investigationStatus === "completed" ? (
+          {canGenerateInvestigationReport(investigationStatus) ? (
             <div className="flex flex-wrap gap-2">
               {report ? (
                 <Button
@@ -302,14 +306,19 @@ export function InvestigationReportPanel({
         </div>
       </CardHeader>
       <CardContent className="space-y-4 p-5 pt-2 sm:px-6">
-        {investigationStatus !== "completed" ? (
+        {!canGenerateInvestigationReport(investigationStatus) ? (
           <div
             className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-950"
             role="status"
           >
             <AlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-            A report is available only after the investigation completes.
+            A report is available only after the backend completes synthesis.
           </div>
+        ) : null}
+        {canGenerateInvestigationReport(investigationStatus) ? (
+          <p className="text-xs text-muted-foreground" role="status">
+            {getInvestigationStatusPresentation(investigationStatus).description}
+          </p>
         ) : null}
 
         {error ? (
@@ -507,7 +516,7 @@ export function InvestigationReportPanel({
           !error && (
             <EmptyState
               description={
-                investigationStatus === "completed"
+                canGenerateInvestigationReport(investigationStatus)
                   ? "Generate a report to create or retrieve this investigation's immutable snapshot."
                   : "The report can be opened after the investigation reaches completed status."
               }

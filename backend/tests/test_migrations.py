@@ -39,6 +39,19 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
                 "reconciliation_runs",
                 "vendors",
             }
+            investigation_columns = {
+                column["name"]: column
+                for column in inspector.get_columns("investigations")
+            }
+            assert investigation_columns["status"]["type"].length == 40
+            investigation_status_constraint = next(
+                constraint["sqltext"]
+                for constraint in inspector.get_check_constraints("investigations")
+                if constraint["name"] == "ck_investigations_status"
+            )
+            assert "completed_with_evidence" in investigation_status_constraint
+            assert "completed_insufficient_evidence" in investigation_status_constraint
+            assert "partially_investigated" in investigation_status_constraint
             assert {
                 "id",
                 "original_filename",
@@ -334,7 +347,7 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
             version = connection.scalar(
                 text("SELECT version_num FROM alembic_version")
             )
-            assert version == "b4c8d2f1906a"
+            assert version == "c91a6b40d3e2"
             command.downgrade(config, "e2f8c1a94b70")
             downgraded_columns = {
                 column["name"]
@@ -349,6 +362,6 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
             command.upgrade(config, "head")
             assert connection.scalar(
                 text("SELECT version_num FROM alembic_version")
-            ) == "b4c8d2f1906a"
+            ) == "c91a6b40d3e2"
     finally:
         engine.dispose()

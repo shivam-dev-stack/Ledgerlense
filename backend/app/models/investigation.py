@@ -28,7 +28,8 @@ class Investigation(Base):
     __tablename__ = "investigations"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('running', 'completed', 'failed')",
+            "status IN ('running', 'completed', 'completed_with_evidence', "
+            "'completed_insufficient_evidence', 'partially_investigated', 'failed')",
             name="ck_investigations_status",
         ),
         CheckConstraint(
@@ -47,7 +48,7 @@ class Investigation(Base):
         Uuid(as_uuid=True), primary_key=True, default=uuid4
     )
     user_question: Mapped[str] = mapped_column(Text, nullable=False)
-    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(40), nullable=False)
     workflow_version: Mapped[str] = mapped_column(String(40), nullable=False)
     model_name: Mapped[str] = mapped_column(String(100), nullable=False)
     final_report: Mapped[dict[str, Any] | None] = mapped_column(

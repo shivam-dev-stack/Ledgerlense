@@ -25,6 +25,7 @@ from app.models import (
     Vendor,
 )
 from app.schemas.investigation import (
+    COMPLETED_INVESTIGATION_STATUSES,
     InvestigationEvidenceCitation,
     InvestigationFindingAnalysis,
     InvestigationFindingOverview,
@@ -683,7 +684,7 @@ def get_or_create_investigation_report(
         if investigation is None:
             raise InvestigationReportNotFoundError
         if (
-            investigation.status != "completed"
+            investigation.status not in COMPLETED_INVESTIGATION_STATUSES
             or investigation.final_report is None
             or investigation.completed_at is None
         ):

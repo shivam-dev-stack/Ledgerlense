@@ -30,6 +30,10 @@ import {
   type Investigation,
   type InvestigationMaterialClaim,
 } from "@/lib/api-client";
+import {
+  canGenerateInvestigationReport,
+  getInvestigationStatusPresentation,
+} from "@/lib/investigation-status.ts";
 import { InvestigationReportPanel } from "@/components/investigations/investigation-report-panel";
 
 function formatStatus(value: string) {
@@ -163,6 +167,11 @@ function InvestigationContent({
     return map;
   }, [findings]);
   const metadata = investigation.execution_metadata;
+  const statusPresentation = getInvestigationStatusPresentation(
+    investigation.status,
+  );
+  const toolCallCount = metadataCount(metadata, "tool_call_count");
+  const evidenceCount = metadataCount(metadata, "evidence_count");
 
   return (
     <div className="space-y-5">
@@ -171,7 +180,7 @@ function InvestigationContent({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge status={formatStatus(investigation.status)} />
+                <StatusBadge status={statusPresentation.label} />
                 <span className="text-xs text-muted-foreground">
                   {investigation.related_finding_ids.length} related{" "}
                   {investigation.related_finding_ids.length === 1
@@ -263,32 +272,55 @@ function InvestigationContent({
             </div>
           ) : null}
 
-          {synthesis ? (
+          {investigation.status !== "running" &&
+          investigation.status !== "failed" ? (
+            <div
+              aria-live="polite"
+              className={`rounded-lg border p-3 text-sm ${
+                investigation.status === "completed_with_evidence"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-950"
+                  : "border-amber-200 bg-amber-50 text-amber-950"
+              }`}
+              role="status"
+            >
+              <p>{statusPresentation.description}</p>
+              {investigation.status === "partially_investigated" &&
+              typeof investigation.error_summary?.detail === "string" ? (
+                <p className="mt-1 text-xs">
+                  {investigation.error_summary.detail}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {toolCallCount !== null || evidenceCount !== null ? (
             <div className="grid gap-3 sm:grid-cols-2">
-              {metadataCount(metadata, "tool_call_count") !== null ? (
+              {toolCallCount !== null ? (
                 <div className="rounded-lg border border-border/70 bg-slate-50 p-3">
-                  <p className="text-xs text-muted-foreground">Tool calls</p>
+                  <p className="text-xs text-muted-foreground">Tool calls executed</p>
                   <p className="mt-1 text-lg font-semibold tabular-nums">
-                    {metadataCount(metadata, "tool_call_count")}
+                    {toolCallCount}
                   </p>
                 </div>
               ) : null}
-              {metadataCount(metadata, "evidence_count") !== null ? (
+              {evidenceCount !== null ? (
                 <div className="rounded-lg border border-border/70 bg-slate-50 p-3">
                   <p className="text-xs text-muted-foreground">
-                    Evidence retrieved by workflow
+                    Evidence records retrieved
                   </p>
                   <p className="mt-1 text-lg font-semibold tabular-nums">
-                    {metadataCount(metadata, "evidence_count")}
+                    {evidenceCount}
                   </p>
                 </div>
               ) : null}
-              <div className="rounded-lg border border-border/70 bg-slate-50 p-3 sm:col-span-2">
-                <p className="text-xs font-medium text-muted-foreground">
-                  Completed workflow nodes
-                </p>
-                <NodeList nodes={metadata.completed_nodes} />
-              </div>
+              {Array.isArray(metadata.completed_nodes) ? (
+                <div className="rounded-lg border border-border/70 bg-slate-50 p-3 sm:col-span-2">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Workflow nodes completed
+                  </p>
+                  <NodeList nodes={metadata.completed_nodes} />
+                </div>
+              ) : null}
             </div>
           ) : null}
         </CardContent>
@@ -478,9 +510,9 @@ function InvestigationContent({
             </CardContent>
           </Card>
         </>
-      ) : investigation.status === "completed" ? (
+      ) : canGenerateInvestigationReport(investigation.status) ? (
         <EmptyState
-          description="The API returned no persisted investigation synthesis for this completed execution."
+          description="The backend returned no persisted synthesis. No financial conclusion should be inferred."
           icon={CircleHelp}
           title="No synthesis available"
         />

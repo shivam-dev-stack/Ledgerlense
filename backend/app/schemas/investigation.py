@@ -11,7 +11,21 @@ from pydantic import (
     model_validator,
 )
 
-InvestigationStatus = Literal["running", "completed", "failed"]
+InvestigationStatus = Literal[
+    "running",
+    "completed",
+    "completed_with_evidence",
+    "completed_insufficient_evidence",
+    "partially_investigated",
+    "failed",
+]
+COMPLETED_INVESTIGATION_STATUSES = frozenset(
+    {
+        "completed",
+        "completed_with_evidence",
+        "completed_insufficient_evidence",
+    }
+)
 InvestigationToolName = Literal[
     "get_finding_details",
     "get_finding_evidence",

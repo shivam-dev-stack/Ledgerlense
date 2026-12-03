@@ -45,6 +45,7 @@ from app.schemas.investigation import (
     InvestigationReportDocument,
 )
 from app.services.investigation_tools import (
+    MAX_CONTEXT_RECORDS,
     ToolTargets,
     execute_investigation_tool,
     related_tool_targets,
@@ -55,10 +56,12 @@ from app.services.investigation_workflow import (
     InvestigationReportError,
     _compact_evidence,
     _compact_finding,
+    _synthesis_prompt,
     _validate_report_references,
 )
 from app.services.investigations import (
     InvestigationNotFoundError,
+    _persisted_investigation_status,
     create_investigation,
 )
 from app.services.investigation_reports import get_or_create_investigation_report
@@ -353,11 +356,19 @@ def _report(ids: dict[str, UUID], *, cite: bool = True) -> dict[str, Any]:
     evidence_id = ids["evidence_id"]
     return {
         "summary": {
-            "statement": "The stored candidate is supported by linked invoice and transaction records.",
+            "statement": (
+                "The stored candidate is linked to retrieved invoice and bank "
+                "transaction records."
+                if cite and evidence_id
+                else "No financial conclusion can be established without "
+                "attached finding evidence."
+            ),
             "evidence_ids": [str(evidence_id)] if cite and evidence_id else [],
-            "record_ids": [str(ids["invoice_id"])] if cite and evidence_id else [
-                str(ids["finding_id"])
-            ],
+            "record_ids": (
+                [str(ids["invoice_id"]), str(ids["transaction_id"])]
+                if cite and evidence_id
+                else [str(ids["finding_id"])]
+            ),
         },
         "findings_reviewed": [
             {
@@ -530,6 +541,392 @@ def test_report_marks_missing_evidence_and_unverified_hypotheses(
     assert any("no attached evidence" in item for item in document.limitations_and_disclaimers)
 
 
+def test_synthesis_reports_evidence_backed_potential_duplicate(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, settings = investigation_db
+    ids = _seed_finding(factory)
+    second_transaction_id = uuid4()
+    second_evidence_id = uuid4()
+    with factory() as db:
+        original = db.get(BankTransaction, ids["transaction_id"])
+        assert original is not None
+        db.add(
+            BankTransaction(
+                id=second_transaction_id,
+                transaction_date=date(2026, 3, 13),
+                description="Supplier payment repeated",
+                reference_number=original.reference_number,
+                direction="debit",
+                amount=Decimal("100.00"),
+                currency="INR",
+                source_document_id=original.source_document_id,
+                extraction_id=original.extraction_id,
+                source_row_number=3,
+            )
+        )
+        db.flush()
+        db.add(
+            FindingEvidence(
+                id=second_evidence_id,
+                finding_id=ids["finding_id"],
+                source_type="bank_transaction",
+                bank_transaction_id=second_transaction_id,
+                evidence_type="bank_transaction",
+                description="Second debit with the same invoice reference.",
+            )
+        )
+        db.commit()
+    report = _report(ids)
+    report["summary"] = {
+        "statement": (
+            "Two retrieved debits share the invoice reference and amount; "
+            "this is a potential duplicate payment for human review."
+        ),
+        "evidence_ids": [str(ids["evidence_id"]), str(second_evidence_id)],
+        "record_ids": [
+            str(ids["invoice_id"]),
+            str(ids["transaction_id"]),
+            str(second_transaction_id),
+        ],
+    }
+    report["observations"] = [
+        {
+            "statement": (
+                "The two debits are dated March 12 and March 13 and each "
+                "records INR 100.00 against the same invoice reference."
+            ),
+            "evidence_ids": [str(second_evidence_id)],
+            "record_ids": [
+                str(ids["transaction_id"]),
+                str(second_transaction_id),
+            ],
+        }
+    ]
+    provider = FakeProvider(
+        plans=[_plan(ids["finding_id"])],
+        reports=[report],
+    )
+
+    investigation = _run(factory, settings, provider, ids)
+
+    assert investigation.status == "completed_with_evidence"
+    assert investigation.final_report["summary"]["record_ids"] == [
+        str(ids["invoice_id"]),
+        str(ids["transaction_id"]),
+        str(second_transaction_id),
+    ]
+    synthesis_prompt = provider.prompts[-1]
+    assert "same currency, direction" in synthesis_prompt
+    assert "Analyze dates and transaction timelines" in synthesis_prompt
+    assert "similar amounts alone do not establish duplication" in synthesis_prompt
+    assert str(second_transaction_id) in synthesis_prompt
+
+
+def test_synthesis_does_not_conflate_similar_payments_for_distinct_invoices(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, settings = investigation_db
+    ids = _seed_finding(factory)
+    second_invoice_id = uuid4()
+    second_transaction_id = uuid4()
+    second_evidence_ids = [uuid4(), uuid4()]
+    extraction_id = uuid4()
+    run_id = uuid4()
+    allocation_ids = [uuid4(), uuid4()]
+    with factory() as db:
+        original_invoice = db.get(Invoice, ids["invoice_id"])
+        original_transaction = db.get(BankTransaction, ids["transaction_id"])
+        assert original_invoice is not None
+        assert original_transaction is not None
+        db.add(
+            DocumentExtraction(
+                id=extraction_id,
+                document_id=original_invoice.source_document_id,
+                extraction_version=2,
+                extraction_status="completed",
+                raw_extraction={},
+                validation_errors=[],
+                extracted_at=datetime.now(UTC),
+            )
+        )
+        db.flush()
+        db.add(
+            Invoice(
+                id=second_invoice_id,
+                vendor_id=original_invoice.vendor_id,
+                invoice_number="INV-TEST-2",
+                invoice_date=date(2026, 3, 11),
+                due_date=None,
+                currency="INR",
+                total_amount=Decimal("99.00"),
+                source_document_id=original_invoice.source_document_id,
+                extraction_id=extraction_id,
+            )
+        )
+        db.add(
+            BankTransaction(
+                id=second_transaction_id,
+                transaction_date=date(2026, 3, 14),
+                description="Payment for INV-TEST-2",
+                reference_number="INV-TEST-2",
+                direction="debit",
+                amount=Decimal("99.00"),
+                currency="INR",
+                source_document_id=original_transaction.source_document_id,
+                extraction_id=original_transaction.extraction_id,
+                source_row_number=3,
+            )
+        )
+        db.add(
+            ReconciliationRun(
+                id=run_id,
+                status="completed",
+                algorithm_version="test-v1",
+                summary={},
+                completed_at=datetime.now(UTC),
+            )
+        )
+        db.flush()
+        db.add_all(
+            [
+                PaymentAllocation(
+                    id=allocation_ids[0],
+                    invoice_id=ids["invoice_id"],
+                    bank_transaction_id=ids["transaction_id"],
+                    allocated_amount=Decimal("100.00"),
+                    currency="INR",
+                    allocation_type="approved",
+                    reconciliation_run_id=run_id,
+                ),
+                PaymentAllocation(
+                    id=allocation_ids[1],
+                    invoice_id=second_invoice_id,
+                    bank_transaction_id=second_transaction_id,
+                    allocated_amount=Decimal("99.00"),
+                    currency="INR",
+                    allocation_type="approved",
+                    reconciliation_run_id=run_id,
+                ),
+                FindingEvidence(
+                    id=second_evidence_ids[0],
+                    finding_id=ids["finding_id"],
+                    source_type="invoice",
+                    invoice_id=second_invoice_id,
+                    evidence_type="invoice",
+                    description="Separate invoice with a similar amount.",
+                ),
+                FindingEvidence(
+                    id=second_evidence_ids[1],
+                    finding_id=ids["finding_id"],
+                    source_type="bank_transaction",
+                    bank_transaction_id=second_transaction_id,
+                    evidence_type="bank_transaction",
+                    description="Payment referencing the second invoice.",
+                ),
+            ]
+        )
+        db.commit()
+    cited_record_ids = [
+        str(ids["invoice_id"]),
+        str(second_invoice_id),
+        str(ids["transaction_id"]),
+        str(second_transaction_id),
+        *(str(item) for item in allocation_ids),
+    ]
+    report = _report(ids)
+    report["summary"] = {
+        "statement": (
+            "The INR 100.00 and INR 99.00 debits are allocated to two distinct "
+            "invoice references; similar amounts alone do not show duplication."
+        ),
+        "evidence_ids": [
+            str(ids["evidence_id"]),
+            *(str(item) for item in second_evidence_ids),
+        ],
+        "record_ids": cited_record_ids,
+    }
+    report["observations"] = [
+        {
+            "statement": (
+                "Each retrieved debit is allocated to its separately referenced "
+                "invoice, with amounts of INR 100.00 and INR 99.00."
+            ),
+            "evidence_ids": [str(item) for item in second_evidence_ids],
+            "record_ids": cited_record_ids,
+        }
+    ]
+    provider = FakeProvider(
+        plans=[_plan(ids["finding_id"])],
+        reports=[report],
+    )
+
+    investigation = _run(factory, settings, provider, ids)
+
+    assert investigation.status == "completed_with_evidence"
+    assert "two distinct invoice references" in (
+        investigation.final_report["summary"]["statement"]
+    )
+    assert "allocations" in provider.prompts[-1]
+    assert str(allocation_ids[0]) in provider.prompts[-1]
+    assert str(allocation_ids[1]) in provider.prompts[-1]
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "target_field"),
+    [
+        ("get_invoice_details", "invoice_ids"),
+        ("get_bank_transaction_details", "transaction_ids"),
+    ],
+)
+def test_missing_financial_record_ids_cannot_be_cited_as_retrieved(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+    tool_name: str,
+    target_field: str,
+) -> None:
+    factory, _ = investigation_db
+    ids = _seed_finding(factory, with_evidence=False)
+    missing_record_id = uuid4()
+    with factory() as db:
+        finding = get_finding(db, ids["finding_id"])
+        assert finding is not None
+        targets = ToolTargets(
+            finding_id=ids["finding_id"],
+            **{target_field: [missing_record_id]},
+        )
+        result = execute_investigation_tool(
+            db,
+            tool_name=tool_name,
+            targets=targets,
+        )
+        state = {
+            "investigation_id": str(uuid4()),
+            "user_question": "Review this missing record",
+            "investigation_plan": {},
+            "retrieved_findings": [_compact_finding(finding)],
+            "retrieved_evidence": [],
+            "tool_results": [result.model_dump(mode="json")],
+        }
+
+    assert result.record_ids == []
+    assert result.data["not_found"] == [str(missing_record_id)]
+    assert str(missing_record_id) in _synthesis_prompt(state, None)
+    report = _report(ids, cite=False)
+    report["observations"] = [
+        {
+            "statement": "The missing record contains a payment of INR 100.00.",
+            "evidence_ids": [],
+            "record_ids": [str(missing_record_id)],
+        }
+    ]
+    with pytest.raises(
+        InvestigationReportError,
+        match="unavailable or unretrieved records",
+    ):
+        _validate_report_references(
+            InvestigationReport.model_validate(report),
+            state,
+        )
+
+
+def test_synthesis_explicitly_withholds_conclusion_when_finding_evidence_is_empty(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, settings = investigation_db
+    ids = _seed_finding(factory, with_evidence=False)
+    report = _report(ids, cite=False)
+    provider = FakeProvider(
+        plans=[_plan(ids["finding_id"], "get_finding_evidence")],
+        reports=[report],
+    )
+
+    investigation = _run(factory, settings, provider, ids)
+
+    assert investigation.status == "completed_insufficient_evidence"
+    assert investigation.final_report["evidence_examined"] == []
+    assert investigation.final_report["observations"] == []
+    assert "No financial conclusion can be established" in (
+        investigation.final_report["summary"]["statement"]
+    )
+    assert "no financial conclusion can be established" in provider.prompts[-1]
+
+
+def test_synthesis_calls_out_conflicting_invoice_and_payment_amounts(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, settings = investigation_db
+    ids = _seed_finding(factory)
+    conflicting_transaction_id = uuid4()
+    conflicting_evidence_id = uuid4()
+    with factory() as db:
+        original = db.get(BankTransaction, ids["transaction_id"])
+        assert original is not None
+        db.add(
+            BankTransaction(
+                id=conflicting_transaction_id,
+                transaction_date=date(2026, 3, 13),
+                description="Conflicting supplier debit",
+                reference_number=original.reference_number,
+                direction="debit",
+                amount=Decimal("115.00"),
+                currency="INR",
+                source_document_id=original.source_document_id,
+                extraction_id=original.extraction_id,
+                source_row_number=3,
+            )
+        )
+        db.add(
+            FindingEvidence(
+                id=conflicting_evidence_id,
+                finding_id=ids["finding_id"],
+                source_type="bank_transaction",
+                bank_transaction_id=conflicting_transaction_id,
+                evidence_type="bank_transaction",
+                description="Additional debit whose amount conflicts with invoice.",
+            )
+        )
+        db.commit()
+    report = _report(ids)
+    report["summary"] = {
+        "statement": (
+            "The retrieved invoice total is INR 100.00, but the additional "
+            "referenced debit is INR 115.00; no financial conclusion can be "
+            "established until this conflict is reviewed."
+        ),
+        "evidence_ids": [str(ids["evidence_id"]), str(conflicting_evidence_id)],
+        "record_ids": [
+            str(ids["invoice_id"]),
+            str(ids["transaction_id"]),
+            str(conflicting_transaction_id),
+        ],
+    }
+    report["observations"] = [
+        {
+            "statement": (
+                "The retrieved invoice amount and referenced debit amount "
+                "conflict."
+            ),
+            "evidence_ids": [str(conflicting_evidence_id)],
+            "record_ids": [
+                str(ids["invoice_id"]),
+                str(conflicting_transaction_id),
+            ],
+        }
+    ]
+    provider = FakeProvider(
+        plans=[_plan(ids["finding_id"])],
+        reports=[report],
+    )
+
+    investigation = _run(factory, settings, provider, ids)
+
+    assert investigation.status == "completed_with_evidence"
+    assert "no financial conclusion can be established" in (
+        investigation.final_report["summary"]["statement"]
+    )
+    assert str(conflicting_transaction_id) in provider.prompts[-1]
+
+
 def test_report_preserves_actual_bank_csv_row_citation(
     investigation_db: tuple[sessionmaker[Session], Settings],
 ) -> None:
@@ -588,7 +985,7 @@ def test_workflow_completes_with_cited_report_and_read_only_tools(
 
     investigation = _run(factory, settings, provider, ids)
 
-    assert investigation.status == "completed"
+    assert investigation.status == "completed_with_evidence"
     assert investigation.related_finding_ids == [ids["finding_id"]]
     assert investigation.model_name == provider.model_name
     assert investigation.workflow_version == "langgraph-investigation-v1"
@@ -611,6 +1008,13 @@ def test_workflow_completes_with_cited_report_and_read_only_tools(
         item["tool_name"]
         for item in investigation.execution_metadata["executed_tool_calls"]
     ] == ["get_financial_record_context", "compare_related_transactions"]
+    assert [
+        item["returned_item_count"]
+        for item in investigation.execution_metadata["executed_tool_calls"]
+    ] == [2, 0]
+    assert investigation.execution_metadata["financial_record_counts_by_finding"] == {
+        str(ids["finding_id"]): 2
+    }
     assert investigation.execution_metadata["completed_nodes"] == [
         "validate",
         "plan",
@@ -732,12 +1136,137 @@ def test_empty_financial_context_fails_before_synthesis_without_inventing_record
     assert investigation.error_summary == {
         "code": "no_financial_evidence",
         "error_type": "InvestigationEvidenceError",
+        "detail": (
+            "No financial conclusion can be established because linked source "
+            "financial records were not retrieved."
+        ),
     }
     assert investigation.execution_metadata["tool_call_count"] == 1
     assert investigation.execution_metadata["executed_tool_calls"][0][
         "record_ids"
     ] == []
     assert len(provider.prompts) == 1
+    assert provider.schema_calls == [InvestigationPlan]
+
+
+def test_missing_invoice_tool_result_does_not_report_the_requested_id_as_found(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, _ = investigation_db
+    ids = _seed_finding(factory)
+    missing_invoice_id = uuid4()
+    with factory() as db:
+        result = execute_investigation_tool(
+            db,
+            tool_name="get_invoice_details",
+            targets=ToolTargets(
+                finding_id=ids["finding_id"],
+                invoice_ids=[missing_invoice_id],
+            ),
+        )
+
+    assert result.data["items"] == []
+    assert result.data["not_found"] == [str(missing_invoice_id)]
+    assert result.record_ids == []
+
+
+def test_payment_allocation_tool_limits_returned_records(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, _ = investigation_db
+    ids = _seed_finding(factory, with_evidence=False)
+    run_ids = [uuid4() for _ in range(MAX_CONTEXT_RECORDS + 1)]
+    with factory() as db:
+        db.add_all(
+            [
+                ReconciliationRun(
+                    id=run_id,
+                    status="completed",
+                    algorithm_version="test-v1",
+                    summary={},
+                    completed_at=datetime.now(UTC),
+                )
+                for run_id in run_ids
+            ]
+        )
+        db.flush()
+        db.add_all(
+            [
+                PaymentAllocation(
+                    invoice_id=ids["invoice_id"],
+                    bank_transaction_id=ids["transaction_id"],
+                    allocated_amount=Decimal("1.00"),
+                    currency="INR",
+                    allocation_type="approved",
+                    reconciliation_run_id=run_id,
+                )
+                for run_id in run_ids
+            ]
+        )
+        db.commit()
+        result = execute_investigation_tool(
+            db,
+            tool_name="get_payment_allocations",
+            targets=ToolTargets(
+                finding_id=ids["finding_id"],
+                invoice_ids=[ids["invoice_id"]],
+            ),
+        )
+
+    assert len(result.data["items"]) == MAX_CONTEXT_RECORDS
+    assert result.data["not_found"] == []
+    assert len(result.record_ids) == 2 + 2 * MAX_CONTEXT_RECORDS
+
+
+def test_each_selected_finding_needs_retrieved_financial_records(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, settings = investigation_db
+    first_ids = _seed_finding(factory)
+    second_finding_id = uuid4()
+    with factory() as db:
+        first_finding = db.get(Finding, first_ids["finding_id"])
+        assert first_finding is not None
+        db.add(
+            Finding(
+                id=second_finding_id,
+                finding_type="unmatched_payment",
+                severity="medium",
+                status="open",
+                title="Unlinked payment finding",
+                description="This finding has no canonical financial references.",
+                detection_run_id=first_finding.detection_run_id,
+                rule_id="test.unlinked",
+                rule_version="1.0",
+                deduplication_key=hashlib.sha256(
+                    second_finding_id.bytes
+                ).hexdigest(),
+                evidence_summary={},
+            )
+        )
+        db.commit()
+
+    plan = _plan(first_ids["finding_id"])
+    plan["finding_ids"] = [
+        str(first_ids["finding_id"]),
+        str(second_finding_id),
+    ]
+    provider = FakeProvider(plans=[plan], reports=[])
+    investigation = _run(
+        factory,
+        settings,
+        provider,
+        first_ids,
+        finding_ids=[first_ids["finding_id"], second_finding_id],
+    )
+
+    assert investigation.status == "partially_investigated"
+    assert investigation.error_summary["code"] == "no_financial_evidence"
+    assert investigation.execution_metadata["financial_record_counts_by_finding"] == {
+        str(first_ids["finding_id"]): 2,
+        str(second_finding_id): 0,
+    }
+    assert investigation.execution_metadata["tool_call_count"] == 2
     assert provider.schema_calls == [InvestigationPlan]
 
 
@@ -779,7 +1308,7 @@ def test_missing_evidence_is_reported_without_invented_citations(
 
     investigation = _run(factory, settings, provider, ids)
 
-    assert investigation.status == "completed"
+    assert investigation.status == "completed_insufficient_evidence"
     assert investigation.final_report["evidence_examined"] == []
     assert investigation.final_report["observations"] == []
     assert investigation.execution_metadata["evidence_count"] == 0
@@ -844,7 +1373,7 @@ def test_report_validation_retries_invalid_evidence_reference(
 
     investigation = _run(factory, settings, provider, ids)
 
-    assert investigation.status == "completed"
+    assert investigation.status == "completed_with_evidence"
     report_prompts = [
         prompt for prompt, schema in zip(provider.prompts, provider.schema_calls)
         if schema is InvestigationReport
@@ -852,7 +1381,7 @@ def test_report_validation_retries_invalid_evidence_reference(
     assert len(report_prompts) == 2
     assert "Validation feedback to correct" in report_prompts[1]
     assert "claim referenced unavailable evidence" in report_prompts[1]
-    assert "At least one array must contain an exact available ID" in report_prompts[0]
+    assert "Every MaterialClaim must cite at least one exact ID" in report_prompts[0]
     assert "investigation_id" in report_prompts[0]
     assert investigation.final_report["observations"][0]["evidence_ids"] == [
         str(ids["evidence_id"])
@@ -877,7 +1406,10 @@ def test_investigation_id_is_not_accepted_as_a_record_citation(
             "tool_results": [],
         }
 
-    with pytest.raises(InvestigationReportError, match="unavailable records"):
+    with pytest.raises(
+        InvestigationReportError,
+        match="unavailable or unretrieved records",
+    ):
         _validate_report_references(
             InvestigationReport.model_validate(report_data),
             state,
@@ -901,7 +1433,7 @@ def test_invalid_synthesis_persists_sanitized_reason_after_retry(
 
     investigation = _run(factory, settings, provider, ids)
 
-    assert investigation.status == "failed"
+    assert investigation.status == "partially_investigated"
     assert investigation.error_summary == {
         "code": "invalid_synthesis_output",
         "error_type": "InvestigationReportError",
@@ -938,6 +1470,70 @@ def test_provider_failure_is_persisted_without_exception_details(
         "error_type": "GeminiInvestigationError",
     }
     assert "secret" not in json.dumps(investigation.error_summary)
+
+
+def test_failure_after_retrieval_is_partially_investigated(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, settings = investigation_db
+    ids = _seed_finding(factory)
+    provider = FakeProvider(
+        plans=[_plan(ids["finding_id"])],
+        reports=[GeminiInvestigationError("provider_error")],
+    )
+
+    investigation = _run(factory, settings, provider, ids)
+
+    assert investigation.status == "partially_investigated"
+    assert investigation.execution_metadata["tool_call_count"] == 1
+    assert investigation.execution_metadata["evidence_count"] == 1
+    assert investigation.final_report is None
+    assert investigation.error_summary == {
+        "code": "provider_error",
+        "error_type": "GeminiInvestigationError",
+    }
+
+
+@pytest.mark.parametrize(
+    ("workflow_status", "metadata", "expected_status"),
+    [
+        (
+            "completed",
+            {"tool_call_count": 1, "evidence_count": 1},
+            "completed_with_evidence",
+        ),
+        (
+            "completed",
+            {"tool_call_count": 1, "evidence_count": 0},
+            "completed_insufficient_evidence",
+        ),
+        (
+            "completed",
+            {"tool_call_count": 0, "evidence_count": 0},
+            "completed_insufficient_evidence",
+        ),
+        (
+            "failed",
+            {
+                "tool_call_count": 1,
+                "evidence_count": 0,
+                "retrieved_record_ids": [str(uuid4())],
+            },
+            "partially_investigated",
+        ),
+        ("failed", {"tool_call_count": 1, "evidence_count": 0}, "failed"),
+        ("failed", {"tool_call_count": 0, "evidence_count": 0}, "failed"),
+    ],
+)
+def test_persisted_status_uses_workflow_and_retrieval_counts(
+    workflow_status: str,
+    metadata: dict[str, object],
+    expected_status: str,
+) -> None:
+    assert (
+        _persisted_investigation_status(workflow_status, metadata)
+        == expected_status
+    )
 
 
 def test_requested_missing_finding_fails_before_persistence(
@@ -984,12 +1580,16 @@ async def test_investigation_api_create_list_get_and_report(
         )
         assert response.status_code == 201
         investigation_id = response.json()["id"]
-        assert response.json()["status"] == "completed"
+        assert response.json()["status"] == "completed_with_evidence"
         assert response.json()["related_finding_ids"] == [str(ids["finding_id"])]
 
         list_response = await client.get(
             "/api/v1/investigations",
-            params={"status": "completed", "limit": 1, "offset": 0},
+            params={
+                "status": "completed_with_evidence",
+                "limit": 1,
+                "offset": 0,
+            },
         )
         assert list_response.status_code == 200
         assert list_response.json()["total"] == 1

@@ -31,6 +31,37 @@ class InvestigationPersistenceError(Exception):
     pass
 
 
+def _persisted_investigation_status(
+    workflow_status: str, execution_metadata: dict[str, object]
+) -> str:
+    tool_call_count = execution_metadata.get("tool_call_count", 0)
+    evidence_count = execution_metadata.get("evidence_count", 0)
+    tool_call_count = (
+        tool_call_count
+        if isinstance(tool_call_count, int) and not isinstance(tool_call_count, bool)
+        else 0
+    )
+    evidence_count = (
+        evidence_count
+        if isinstance(evidence_count, int) and not isinstance(evidence_count, bool)
+        else 0
+    )
+
+    if workflow_status == "completed":
+        if tool_call_count > 0 and evidence_count > 0:
+            return "completed_with_evidence"
+        return "completed_insufficient_evidence"
+    retrieved_record_ids = execution_metadata.get("retrieved_record_ids", [])
+    has_retrieved_records = (
+        isinstance(retrieved_record_ids, list) and bool(retrieved_record_ids)
+    )
+    if workflow_status == "failed" and (
+        has_retrieved_records or evidence_count > 0
+    ):
+        return "partially_investigated"
+    return "failed"
+
+
 def _finding_catalog(
     db: Session,
     *,
@@ -139,7 +170,11 @@ def create_investigation(
                 "recursion_limit": settings.investigation_graph_recursion_limit
             },
         )
-        status = result.get("status", "failed")
+        workflow_status = result.get("status", "failed")
+        execution_metadata = result.get("execution_metadata", {})
+        status = _persisted_investigation_status(
+            workflow_status, execution_metadata
+        )
         selected_ids = {
             UUID(value) for value in result.get("selected_finding_ids", [])
         }
@@ -153,11 +188,13 @@ def create_investigation(
             )
         investigation.status = status
         investigation.final_report = (
-            result.get("final_report") if status == "completed" else None
+            result.get("final_report")
+            if workflow_status == "completed"
+            else None
         )
-        investigation.execution_metadata = result.get("execution_metadata", {})
+        investigation.execution_metadata = execution_metadata
         errors = result.get("errors", [])
-        if status == "failed" and errors:
+        if workflow_status == "failed" and errors:
             error_summary = {
                 "code": errors[0]["code"],
                 "error_type": errors[0]["error_type"],

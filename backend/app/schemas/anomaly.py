@@ -179,6 +179,7 @@ AuditEventType = Literal[
     "detection_run.failed",
     "investigation.created",
     "investigation.completed",
+    "investigation.partially_investigated",
     "investigation.failed",
     "investigation.report_generated",
 ]
