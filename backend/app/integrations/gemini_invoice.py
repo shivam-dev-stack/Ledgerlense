@@ -52,7 +52,6 @@ def extract_invoice_json(
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
                 response_schema=InvoiceModelOutput,
-                temperature=0,
             ),
         )
     except (errors.APIError, httpx.HTTPError, TimeoutError) as exc:

@@ -6,7 +6,11 @@ import pymupdf
 import pytest
 
 from app.core.config import Settings
-from app.integrations.gemini_invoice import GeminiUnavailableError
+from app.integrations import gemini_invoice
+from app.integrations.gemini_invoice import (
+    GeminiUnavailableError,
+    extract_invoice_json,
+)
 from app.services.csv_extraction import (
     detect_column_mapping,
     parse_bank_statement_csv,
@@ -75,6 +79,39 @@ def _llm_response(
             ],
         }
     )
+
+
+def test_invoice_provider_omits_deprecated_sampling_parameters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    class FakeModels:
+        def generate_content(self, **kwargs: Any) -> Any:
+            seen["temperature"] = kwargs["config"].temperature
+            return type("Response", (), {"text": "{}"})()
+
+    class FakeClient:
+        models = FakeModels()
+
+        def __init__(self, *, api_key: str, http_options: Any) -> None:
+            seen["api_key"] = api_key
+
+        def close(self) -> None:
+            seen["closed"] = True
+
+    monkeypatch.setattr(gemini_invoice.genai, "Client", FakeClient)
+    result = extract_invoice_json(
+        pages=[{"page_number": 1, "text": "synthetic invoice"}],
+        settings=_settings(api_key="test-key"),
+    )
+
+    assert result == "{}"
+    assert seen == {
+        "api_key": "test-key",
+        "temperature": None,
+        "closed": True,
+    }
 
 
 def test_extracts_text_from_synthetic_invoice_with_page_reference(

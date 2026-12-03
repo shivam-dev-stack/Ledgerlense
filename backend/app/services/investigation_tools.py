@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import (
@@ -12,6 +12,8 @@ from app.models import (
     Finding,
     Invoice,
     PaymentAllocation,
+    ReconciliationCandidate,
+    ReconciliationRun,
     Vendor,
 )
 from app.schemas.investigation import InvestigationToolName, ToolResult
@@ -27,6 +29,7 @@ from app.services.reconciliation import (
 from app.services.normalization import normalize_invoice_number
 
 MAX_TOOL_TARGETS = 10
+MAX_CONTEXT_RECORDS = 25
 
 
 class ToolTargets(BaseModel):
@@ -39,6 +42,14 @@ class ToolTargets(BaseModel):
     allocation_ids: list[UUID] = Field(
         default_factory=list, max_length=MAX_TOOL_TARGETS
     )
+    reconciliation_run_ids: list[UUID] = Field(
+        default_factory=list, max_length=MAX_TOOL_TARGETS
+    )
+    reconciliation_candidate_ids: list[UUID] = Field(
+        default_factory=list, max_length=MAX_TOOL_TARGETS
+    )
+    evidence_items: list[dict[str, Any]] | None = Field(default=None, max_length=500)
+    finding_data: dict[str, Any] | None = None
 
 
 def _money(value: Decimal | None) -> str | None:
@@ -46,6 +57,8 @@ def _money(value: Decimal | None) -> str | None:
 
 
 def _finding_details(db: Session, targets: ToolTargets) -> dict[str, Any]:
+    if targets.finding_data is not None:
+        return {"findings": [targets.finding_data]}
     finding = get_finding(db, targets.finding_id)
     if finding is None:
         return {"not_found": [str(targets.finding_id)]}
@@ -74,6 +87,26 @@ def _finding_details(db: Session, targets: ToolTargets) -> dict[str, Any]:
 
 
 def _finding_evidence(db: Session, targets: ToolTargets) -> dict[str, Any]:
+    if targets.evidence_items is not None:
+        return {
+            "total": len(targets.evidence_items),
+            "items": [
+                {
+                    "id": item["id"],
+                    "evidence_type": item["evidence_type"],
+                    "source_type": item["source_entity_type"],
+                    "source_entity_id": item["source_entity_id"],
+                    "description": item["description"],
+                    "source_field": item["source_field"],
+                    "page_number": item["page_number"],
+                    "source_row_number": item["source_row_number"],
+                    "expected_value": item["expected_value"],
+                    "observed_value": item["observed_value"],
+                    "quoted_text": item["quoted_text"],
+                }
+                for item in targets.evidence_items
+            ],
+        }
     result = list_finding_evidence(
         db, finding_id=targets.finding_id, limit=100, offset=0
     )
@@ -109,6 +142,7 @@ def _invoice_details(db: Session, targets: ToolTargets) -> dict[str, Any]:
             select(Invoice)
             .where(Invoice.id.in_(targets.invoice_ids))
             .options(selectinload(Invoice.vendor))
+            .order_by(Invoice.id)
         ).all()
     ) if targets.invoice_ids else []
     by_id = {invoice.id: invoice for invoice in invoices}
@@ -141,7 +175,7 @@ def _transaction_details(db: Session, targets: ToolTargets) -> dict[str, Any]:
         db.scalars(
             select(BankTransaction).where(
                 BankTransaction.id.in_(targets.transaction_ids)
-            )
+            ).order_by(BankTransaction.id)
         ).all()
     ) if targets.transaction_ids else []
     by_id = {transaction.id: transaction for transaction in transactions}
@@ -227,9 +261,255 @@ def _payment_allocations(db: Session, targets: ToolTargets) -> dict[str, Any]:
         )
     deduped = {item["id"]: item for item in items}
     return {
-        "items": list(deduped.values()),
+        "items": sorted(deduped.values(), key=lambda item: item["id"]),
         "transaction_statuses": transaction_statuses,
         "not_found": sorted(set(not_found)),
+    }
+
+
+def _allocation_records(db: Session, targets: ToolTargets) -> dict[str, Any]:
+    filters = []
+    if targets.invoice_ids:
+        filters.append(PaymentAllocation.invoice_id.in_(targets.invoice_ids))
+    if targets.transaction_ids:
+        filters.append(
+            PaymentAllocation.bank_transaction_id.in_(targets.transaction_ids)
+        )
+    if targets.allocation_ids:
+        filters.append(PaymentAllocation.id.in_(targets.allocation_ids))
+    allocations = (
+        list(
+            db.scalars(
+                select(PaymentAllocation)
+                .where(or_(*filters))
+                .order_by(PaymentAllocation.created_at, PaymentAllocation.id)
+                .limit(MAX_CONTEXT_RECORDS)
+            ).all()
+        )
+        if filters
+        else []
+    )
+    found_ids = {item.id for item in allocations}
+    return {
+        "items": [
+            {
+                "id": str(item.id),
+                "invoice_id": str(item.invoice_id),
+                "bank_transaction_id": str(item.bank_transaction_id),
+                "allocated_amount": _money(item.allocated_amount),
+                "currency": item.currency,
+                "allocation_type": item.allocation_type,
+                "reconciliation_run_id": str(item.reconciliation_run_id),
+                "created_at": item.created_at.isoformat(),
+            }
+            for item in allocations
+        ],
+        "not_found": [
+            str(item)
+            for item in targets.allocation_ids
+            if item not in found_ids
+        ],
+    }
+
+
+def _reconciliation_records(
+    db: Session,
+    targets: ToolTargets,
+    *,
+    additional_run_ids: set[UUID] | None = None,
+) -> dict[str, Any]:
+    entity_filters = []
+    if targets.reconciliation_candidate_ids:
+        entity_filters.append(
+            ReconciliationCandidate.id.in_(targets.reconciliation_candidate_ids)
+        )
+    if targets.invoice_ids:
+        entity_filters.append(
+            ReconciliationCandidate.invoice_id.in_(targets.invoice_ids)
+        )
+    if targets.transaction_ids:
+        entity_filters.append(
+            ReconciliationCandidate.bank_transaction_id.in_(targets.transaction_ids)
+        )
+    filters = entity_filters
+    if not filters and targets.reconciliation_run_ids:
+        filters.append(
+            ReconciliationCandidate.reconciliation_run_id.in_(
+                targets.reconciliation_run_ids
+            )
+        )
+    candidates = (
+        list(
+            db.scalars(
+                select(ReconciliationCandidate)
+                .where(or_(*filters))
+                .order_by(
+                    ReconciliationCandidate.created_at.desc(),
+                    ReconciliationCandidate.id,
+                )
+                .limit(MAX_CONTEXT_RECORDS)
+            ).all()
+        )
+        if filters
+        else []
+    )
+    run_ids = {
+        *targets.reconciliation_run_ids,
+        *(item.reconciliation_run_id for item in candidates),
+        *(additional_run_ids or set()),
+    }
+    runs = (
+        list(
+            db.scalars(
+                select(ReconciliationRun)
+                .where(ReconciliationRun.id.in_(run_ids))
+                .order_by(ReconciliationRun.started_at.desc(), ReconciliationRun.id)
+                .limit(MAX_CONTEXT_RECORDS)
+            ).all()
+        )
+        if run_ids
+        else []
+    )
+    return {
+        "runs": [
+            {
+                "id": str(run.id),
+                "status": run.status,
+                "started_at": run.started_at.isoformat(),
+                "completed_at": (
+                    run.completed_at.isoformat() if run.completed_at else None
+                ),
+                "algorithm_version": run.algorithm_version,
+                "summary": run.summary,
+            }
+            for run in runs
+        ],
+        "candidates": [
+            {
+                "id": str(candidate.id),
+                "reconciliation_run_id": str(candidate.reconciliation_run_id),
+                "candidate_key": candidate.candidate_key,
+                "invoice_id": (
+                    str(candidate.invoice_id) if candidate.invoice_id else None
+                ),
+                "bank_transaction_id": str(candidate.bank_transaction_id),
+                "proposed_amount": _money(candidate.proposed_amount),
+                "currency": candidate.currency,
+                "matching_reasons": candidate.matching_reasons,
+                "matching_rule": candidate.matching_rule,
+                "matching_score": candidate.matching_score,
+                "ambiguity_warnings": candidate.ambiguity_warnings,
+                "status": candidate.status,
+                "created_at": candidate.created_at.isoformat(),
+            }
+            for candidate in candidates
+        ],
+        "not_found": [
+            str(item)
+            for item in targets.reconciliation_candidate_ids
+            if item not in {candidate.id for candidate in candidates}
+        ],
+    }
+
+
+def _include_related_records(
+    targets: ToolTargets,
+    *,
+    allocations: list[dict[str, Any]] | None = None,
+    candidates: list[dict[str, Any]] | None = None,
+) -> ToolTargets:
+    invoice_ids = [
+        UUID(item["invoice_id"])
+        for item in [*(allocations or []), *(candidates or [])]
+        if item.get("invoice_id")
+    ]
+    transaction_ids = [
+        UUID(item["bank_transaction_id"])
+        for item in [*(allocations or []), *(candidates or [])]
+        if item.get("bank_transaction_id")
+    ]
+    candidate_ids = [
+        UUID(item["id"]) for item in (candidates or []) if item.get("id")
+    ]
+
+    def merge(existing: list[UUID], additional: list[UUID]) -> list[UUID]:
+        return list(dict.fromkeys([*existing, *sorted(additional, key=str)]))[
+            :MAX_TOOL_TARGETS
+        ]
+
+    return targets.model_copy(
+        update={
+            "invoice_ids": merge(targets.invoice_ids, invoice_ids),
+            "transaction_ids": merge(targets.transaction_ids, transaction_ids),
+            "reconciliation_candidate_ids": merge(
+                targets.reconciliation_candidate_ids, candidate_ids
+            ),
+        }
+    )
+
+
+def _financial_record_context(
+    db: Session, targets: ToolTargets
+) -> dict[str, Any]:
+    allocations = _allocation_records(db, targets)
+    targets = _include_related_records(
+        targets, allocations=allocations["items"]
+    )
+    reconciliation = _reconciliation_records(db, targets)
+    targets = _include_related_records(
+        targets, candidates=reconciliation["candidates"]
+    )
+    allocations = _allocation_records(db, targets)
+    targets = _include_related_records(
+        targets, allocations=allocations["items"]
+    )
+    reconciliation = _reconciliation_records(
+        db,
+        targets,
+        additional_run_ids={
+            UUID(item["reconciliation_run_id"])
+            for item in allocations["items"]
+        },
+    )
+    invoices = _invoice_details(db, targets)
+    transactions = _transaction_details(db, targets)
+    record_ids: set[str] = set()
+    for collection in (invoices["items"], transactions["items"]):
+        for item in collection:
+            record_ids.update(
+                str(item[key])
+                for key in ("id", "vendor_id", "source_document_id", "extraction_id")
+                if item.get(key)
+            )
+    for item in allocations["items"]:
+        record_ids.update(
+            item[key]
+            for key in (
+                "id",
+                "invoice_id",
+                "bank_transaction_id",
+                "reconciliation_run_id",
+            )
+        )
+    for run in reconciliation["runs"]:
+        record_ids.add(run["id"])
+    for candidate in reconciliation["candidates"]:
+        record_ids.update(
+            candidate[key]
+            for key in (
+                "id",
+                "reconciliation_run_id",
+                "invoice_id",
+                "bank_transaction_id",
+            )
+            if candidate.get(key)
+        )
+    return {
+        "invoices": invoices,
+        "bank_transactions": transactions,
+        "allocations": allocations,
+        "reconciliation": reconciliation,
+        "record_ids": sorted(record_ids),
     }
 
 
@@ -315,6 +595,8 @@ _HANDLERS = {
     "get_invoice_details": _invoice_details,
     "get_bank_transaction_details": _transaction_details,
     "get_payment_allocations": _payment_allocations,
+    "get_reconciliation_records": _reconciliation_records,
+    "get_financial_record_context": _financial_record_context,
     "get_vendor_payment_history": _vendor_payment_history,
     "compare_related_transactions": _compare_related_transactions,
 }
@@ -330,10 +612,13 @@ def related_tool_targets(
     transaction_ids: set[UUID] = set()
     vendor_ids: set[UUID] = set()
     allocation_ids: set[UUID] = set()
+    reconciliation_run_ids: set[UUID] = set()
+    reconciliation_candidate_ids: set[UUID] = set()
     for field_name, target in (
         ("invoice_id", invoice_ids),
         ("bank_transaction_id", transaction_ids),
         ("vendor_id", vendor_ids),
+        ("reconciliation_run_id", reconciliation_run_ids),
     ):
         value = finding.get(field_name)
         if value:
@@ -349,11 +634,17 @@ def related_tool_targets(
             vendor_ids.add(source_id)
         elif source_type == "payment_allocation":
             allocation_ids.add(source_id)
+        elif source_type == "reconciliation_run":
+            reconciliation_run_ids.add(source_id)
+        elif source_type == "reconciliation_candidate":
+            reconciliation_candidate_ids.add(source_id)
     for field_name, target in (
         ("invoice_ids", invoice_ids),
         ("transaction_ids", transaction_ids),
         ("vendor_ids", vendor_ids),
         ("allocation_ids", allocation_ids),
+        ("reconciliation_run_ids", reconciliation_run_ids),
+        ("reconciliation_candidate_ids", reconciliation_candidate_ids),
     ):
         target_ids = sorted(target, key=str)[:MAX_TOOL_TARGETS]
         if field_name == "invoice_ids":
@@ -362,14 +653,24 @@ def related_tool_targets(
             transaction_ids = set(target_ids)
         elif field_name == "vendor_ids":
             vendor_ids = set(target_ids)
-        else:
+        elif field_name == "allocation_ids":
             allocation_ids = set(target_ids)
+        elif field_name == "reconciliation_run_ids":
+            reconciliation_run_ids = set(target_ids)
+        else:
+            reconciliation_candidate_ids = set(target_ids)
     return ToolTargets(
         finding_id=finding_id,
         invoice_ids=sorted(invoice_ids, key=str),
         transaction_ids=sorted(transaction_ids, key=str),
         vendor_ids=sorted(vendor_ids, key=str),
         allocation_ids=sorted(allocation_ids, key=str),
+        reconciliation_run_ids=sorted(reconciliation_run_ids, key=str),
+        reconciliation_candidate_ids=sorted(
+            reconciliation_candidate_ids, key=str
+        ),
+        evidence_items=evidence,
+        finding_data=finding,
     )
 
 
@@ -381,12 +682,28 @@ def execute_investigation_tool(
 ) -> ToolResult:
     handler = _HANDLERS[tool_name]
     data = handler(db, targets)
-    record_ids = [
-        *targets.invoice_ids,
-        *targets.transaction_ids,
-        *targets.vendor_ids,
-        *targets.allocation_ids,
-    ]
+    if tool_name == "get_financial_record_context":
+        record_ids = [UUID(value) for value in data["record_ids"]]
+    elif tool_name == "get_reconciliation_records":
+        record_ids = [
+            *targets.invoice_ids,
+            *targets.transaction_ids,
+            *targets.reconciliation_run_ids,
+            *targets.reconciliation_candidate_ids,
+            *(
+                UUID(item["id"])
+                for item in data["runs"] + data["candidates"]
+            ),
+        ]
+    else:
+        record_ids = [
+            *targets.invoice_ids,
+            *targets.transaction_ids,
+            *targets.vendor_ids,
+            *targets.allocation_ids,
+            *targets.reconciliation_run_ids,
+            *targets.reconciliation_candidate_ids,
+        ]
     return ToolResult(
         tool_name=tool_name,
         finding_id=targets.finding_id,

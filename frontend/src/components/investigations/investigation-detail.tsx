@@ -30,6 +30,7 @@ import {
   type Investigation,
   type InvestigationMaterialClaim,
 } from "@/lib/api-client";
+import { InvestigationReportPanel } from "@/components/investigations/investigation-report-panel";
 
 function formatStatus(value: string) {
   return value
@@ -250,6 +251,11 @@ function InvestigationContent({
                       {typeof investigation.error_summary.error_type === "string"
                         ? ` · ${investigation.error_summary.error_type}`
                         : ""}
+                    </p>
+                  ) : null}
+                  {typeof investigation.error_summary?.detail === "string" ? (
+                    <p className="mt-1 text-xs">
+                      {investigation.error_summary.detail}
                     </p>
                   ) : null}
                 </div>
@@ -479,6 +485,11 @@ function InvestigationContent({
           title="No synthesis available"
         />
       ) : null}
+
+      <InvestigationReportPanel
+        investigationId={investigation.id}
+        investigationStatus={investigation.status}
+      />
 
       <Card className="rounded-xl border-border/80 py-0 shadow-xs">
         <CardHeader className="px-5 pt-5 pb-2 sm:px-6">

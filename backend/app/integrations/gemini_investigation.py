@@ -1,4 +1,5 @@
 import logging
+from typing import Any
 
 import httpx
 from google import genai
@@ -8,6 +9,31 @@ from pydantic import BaseModel
 from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
+
+
+def _strip_unsupported_gemini_schema_keywords(schema: Any) -> None:
+    if isinstance(schema, dict):
+        schema.pop("additionalProperties", None)
+        schema.pop("maxItems", None)
+        for value in schema.values():
+            _strip_unsupported_gemini_schema_keywords(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            _strip_unsupported_gemini_schema_keywords(value)
+
+
+def _require_material_claim_citation_fields(schema: dict[str, Any]) -> None:
+    definitions = schema.get("$defs")
+    if not isinstance(definitions, dict):
+        return
+    material_claim = definitions.get("MaterialClaim")
+    if not isinstance(material_claim, dict):
+        return
+
+    required = material_claim.setdefault("required", [])
+    for field in ("evidence_ids", "record_ids"):
+        if field not in required:
+            required.append(field)
 
 
 class GeminiInvestigationError(Exception):
@@ -27,6 +53,10 @@ class GeminiInvestigationProvider:
         if self._settings.gemini_api_key is None:
             raise GeminiInvestigationError("missing_api_key")
 
+        schema = response_schema.model_json_schema()
+        _require_material_claim_citation_fields(schema)
+        _strip_unsupported_gemini_schema_keywords(schema)
+
         client = genai.Client(
             api_key=self._settings.gemini_api_key.get_secret_value(),
             http_options=types.HttpOptions(
@@ -39,13 +69,26 @@ class GeminiInvestigationProvider:
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=response_schema,
-                    temperature=0,
+                    response_json_schema=schema,
                 ),
             )
-        except (errors.APIError, httpx.HTTPError, TimeoutError) as exc:
+        except errors.APIError as exc:
             logger.warning(
-                "Gemini investigation request failed (%s)", type(exc).__name__
+                "Gemini investigation request failed "
+                "(model=%s, http_status=%s, provider_status=%s, "
+                "provider_message=%s)",
+                self.model_name,
+                exc.code,
+                exc.status,
+                exc.message,
+            )
+            raise GeminiInvestigationError("provider_error") from exc
+        except (httpx.HTTPError, TimeoutError) as exc:
+            logger.warning(
+                "Gemini investigation request failed "
+                "(model=%s, error_type=%s)",
+                self.model_name,
+                type(exc).__name__,
             )
             raise GeminiInvestigationError("provider_error") from exc
         finally:

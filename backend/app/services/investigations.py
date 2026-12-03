@@ -157,14 +157,16 @@ def create_investigation(
         )
         investigation.execution_metadata = result.get("execution_metadata", {})
         errors = result.get("errors", [])
-        investigation.error_summary = (
-            {
+        if status == "failed" and errors:
+            error_summary = {
                 "code": errors[0]["code"],
                 "error_type": errors[0]["error_type"],
             }
-            if status == "failed" and errors
-            else None
-        )
+            if "detail" in errors[0]:
+                error_summary["detail"] = errors[0]["detail"]
+            investigation.error_summary = error_summary
+        else:
+            investigation.error_summary = None
         investigation.completed_at = datetime.now(UTC)
         db.commit()
     except GraphRecursionError:

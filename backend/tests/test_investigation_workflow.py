@@ -9,7 +9,8 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError
+from pydantic.errors import PydanticInvalidForJsonSchema
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -33,6 +34,8 @@ from app.models import (
     Investigation,
     Invoice,
     PaymentAllocation,
+    ReconciliationCandidate,
+    ReconciliationRun,
     Vendor,
 )
 from app.schemas.investigation import (
@@ -41,7 +44,19 @@ from app.schemas.investigation import (
     InvestigationReport,
     InvestigationReportDocument,
 )
-from app.services.investigation_tools import ToolTargets
+from app.services.investigation_tools import (
+    ToolTargets,
+    execute_investigation_tool,
+    related_tool_targets,
+)
+from app.services.anomaly_detection import get_finding
+from app.services.audit import list_finding_evidence
+from app.services.investigation_workflow import (
+    InvestigationReportError,
+    _compact_evidence,
+    _compact_finding,
+    _validate_report_references,
+)
 from app.services.investigations import (
     InvestigationNotFoundError,
     create_investigation,
@@ -245,6 +260,82 @@ def _seed_finding(
     }
 
 
+def _seed_reconciliation_context(
+    factory: sessionmaker[Session], ids: dict[str, UUID]
+) -> dict[str, UUID]:
+    run_id = uuid4()
+    allocation_id = uuid4()
+    candidate_id = uuid4()
+    with factory() as db:
+        finding = db.get(Finding, ids["finding_id"])
+        assert finding is not None
+        db.add(
+            ReconciliationRun(
+                id=run_id,
+                status="completed",
+                algorithm_version="test-v1",
+                summary={"candidate_count": 1},
+                completed_at=datetime.now(UTC),
+            )
+        )
+        db.flush()
+        finding.reconciliation_run_id = run_id
+        db.add(
+            PaymentAllocation(
+                id=allocation_id,
+                invoice_id=ids["invoice_id"],
+                bank_transaction_id=ids["transaction_id"],
+                allocated_amount=Decimal("100.00"),
+                currency="INR",
+                allocation_type="approved",
+                reconciliation_run_id=run_id,
+            )
+        )
+        db.add(
+            ReconciliationCandidate(
+                id=candidate_id,
+                reconciliation_run_id=run_id,
+                candidate_key=f"test-{candidate_id.hex}",
+                invoice_id=ids["invoice_id"],
+                bank_transaction_id=ids["transaction_id"],
+                proposed_amount=Decimal("100.00"),
+                currency="INR",
+                matching_reasons=["exact invoice reference"],
+                matching_rule="exact_reference",
+                matching_score=100,
+                ambiguity_warnings=[],
+                status="allocated",
+            )
+        )
+        db.flush()
+        db.add_all(
+            [
+                FindingEvidence(
+                    finding_id=ids["finding_id"],
+                    source_type="payment_allocation",
+                    payment_allocation_id=allocation_id,
+                    evidence_type="payment_allocation",
+                    description="Stored payment allocation linked to the finding.",
+                ),
+                FindingEvidence(
+                    finding_id=ids["finding_id"],
+                    source_type="reconciliation_candidate",
+                    reconciliation_candidate_id=candidate_id,
+                    evidence_type="reconciliation_candidate",
+                    description=(
+                        "Stored reconciliation candidate linked to the finding."
+                    ),
+                ),
+            ]
+        )
+        db.commit()
+    return {
+        "reconciliation_run_id": run_id,
+        "allocation_id": allocation_id,
+        "candidate_id": candidate_id,
+    }
+
+
 def _plan(finding_id: UUID, *tool_names: str) -> dict[str, Any]:
     return {
         "objective": "Verify the referenced payment candidate",
@@ -337,6 +428,13 @@ def test_report_generation_persists_cited_json_and_markdown(
         FakeProvider(plans=[_plan(ids["finding_id"])], reports=[_report(ids)]),
         ids,
     )
+    assert investigation.execution_metadata["tool_call_count"] == 1
+    assert investigation.execution_metadata["executed_tool_calls"][0][
+        "tool_name"
+    ] == "get_financial_record_context"
+    assert str(ids["invoice_id"]) in investigation.execution_metadata[
+        "retrieved_record_ids"
+    ]
     with factory() as db:
         finding = db.get(Finding, ids["finding_id"])
         assert finding is not None
@@ -498,7 +596,21 @@ def test_workflow_completes_with_cited_report_and_read_only_tools(
     assert investigation.final_report["observations"][0]["evidence_ids"] == [
         str(ids["evidence_id"])
     ]
-    assert investigation.execution_metadata["tool_call_count"] == 4
+    assert investigation.execution_metadata["tool_call_count"] == 2
+    assert investigation.execution_metadata["retrieved_evidence_ids"] == [
+        str(ids["evidence_id"])
+    ]
+    assert investigation.execution_metadata["evidence_count"] == 1
+    assert set(investigation.execution_metadata["retrieved_record_ids"]).issuperset(
+        {str(ids["invoice_id"]), str(ids["transaction_id"])}
+    )
+    assert investigation.execution_metadata["tool_call_limit"] == (
+        settings.investigation_max_tool_calls + 1
+    )
+    assert [
+        item["tool_name"]
+        for item in investigation.execution_metadata["executed_tool_calls"]
+    ] == ["get_financial_record_context", "compare_related_transactions"]
     assert investigation.execution_metadata["completed_nodes"] == [
         "validate",
         "plan",
@@ -512,6 +624,143 @@ def test_workflow_completes_with_cited_report_and_read_only_tools(
     assert InvestigationReport.model_validate(investigation.final_report)
     with factory() as db:
         assert db.scalar(select(func.count()).select_from(PaymentAllocation)) == 0
+
+
+def test_financial_context_retrieves_seeded_invoice_payment_and_reconciliation_records(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, _ = investigation_db
+    ids = _seed_finding(factory, with_evidence=False)
+    related_ids = _seed_reconciliation_context(factory, ids)
+
+    with factory() as db:
+        finding = db.get(Finding, ids["finding_id"])
+        assert finding is not None
+        finding.vendor_id = None
+        finding.invoice_id = None
+        finding.bank_transaction_id = None
+        db.commit()
+
+    with factory() as db:
+        finding = get_finding(db, ids["finding_id"])
+        assert finding is not None
+        evidence_result = list_finding_evidence(
+            db, finding_id=ids["finding_id"], limit=100, offset=0
+        )
+        assert evidence_result is not None
+        evidence_rows, _ = evidence_result
+        targets = related_tool_targets(
+            finding_id=ids["finding_id"],
+            finding=_compact_finding(finding),
+            evidence=[_compact_evidence(row) for row in evidence_rows],
+        )
+        result = execute_investigation_tool(
+            db,
+            tool_name="get_financial_record_context",
+            targets=targets,
+        )
+        reconciliation_result = execute_investigation_tool(
+            db,
+            tool_name="get_reconciliation_records",
+            targets=targets,
+        )
+
+    context = result.data
+    assert context["invoices"]["items"][0]["id"] == str(ids["invoice_id"])
+    assert context["invoices"]["items"][0]["amount"] == "100.00"
+    assert context["bank_transactions"]["items"][0]["id"] == str(
+        ids["transaction_id"]
+    )
+    assert context["bank_transactions"]["items"][0]["direction"] == "debit"
+    assert context["allocations"]["items"][0]["id"] == str(
+        related_ids["allocation_id"]
+    )
+    assert context["reconciliation"]["runs"][0]["id"] == str(
+        related_ids["reconciliation_run_id"]
+    )
+    assert context["reconciliation"]["candidates"][0]["id"] == str(
+        related_ids["candidate_id"]
+    )
+    assert str(related_ids["candidate_id"]) in {
+        str(record_id) for record_id in reconciliation_result.record_ids
+    }
+    assert {
+        ids["invoice_id"],
+        ids["transaction_id"],
+        related_ids["allocation_id"],
+        related_ids["reconciliation_run_id"],
+        related_ids["candidate_id"],
+    }.issubset(set(result.record_ids))
+
+
+def test_empty_financial_context_fails_before_synthesis_without_inventing_records(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, settings = investigation_db
+    ids = _seed_finding(factory, with_evidence=False)
+    with factory() as db:
+        finding = db.get(Finding, ids["finding_id"])
+        assert finding is not None
+        finding.vendor_id = None
+        finding.invoice_id = None
+        finding.bank_transaction_id = None
+        db.commit()
+        targets = related_tool_targets(
+            finding_id=ids["finding_id"],
+            finding=_compact_finding(finding),
+            evidence=[],
+        )
+        context = execute_investigation_tool(
+            db,
+            tool_name="get_financial_record_context",
+            targets=targets,
+        )
+        assert context.data["invoices"]["items"] == []
+        assert context.data["bank_transactions"]["items"] == []
+        assert context.data["allocations"]["items"] == []
+        assert context.data["reconciliation"]["runs"] == []
+        assert context.data["reconciliation"]["candidates"] == []
+        assert context.record_ids == []
+    provider = FakeProvider(
+        plans=[_plan(ids["finding_id"])],
+        reports=[],
+    )
+
+    investigation = _run(factory, settings, provider, ids)
+
+    assert investigation.status == "failed"
+    assert investigation.error_summary == {
+        "code": "no_financial_evidence",
+        "error_type": "InvestigationEvidenceError",
+    }
+    assert investigation.execution_metadata["tool_call_count"] == 1
+    assert investigation.execution_metadata["executed_tool_calls"][0][
+        "record_ids"
+    ] == []
+    assert len(provider.prompts) == 1
+    assert provider.schema_calls == [InvestigationPlan]
+
+
+def test_investigation_without_available_findings_fails_before_planning(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, settings = investigation_db
+    provider = FakeProvider(plans=[], reports=[])
+    with factory() as db:
+        investigation = create_investigation(
+            db,
+            request=InvestigationCreate(user_question="Review recent discrepancies"),
+            settings=settings,
+            provider=provider,
+        )
+
+    assert investigation.status == "failed"
+    assert investigation.error_summary == {
+        "code": "no_findings_available",
+        "error_type": "InvestigationEvidenceError",
+    }
+    assert provider.prompts == []
+
 
 
 def test_missing_evidence_is_reported_without_invented_citations(
@@ -602,9 +851,73 @@ def test_report_validation_retries_invalid_evidence_reference(
     ]
     assert len(report_prompts) == 2
     assert "Validation feedback to correct" in report_prompts[1]
+    assert "claim referenced unavailable evidence" in report_prompts[1]
+    assert "At least one array must contain an exact available ID" in report_prompts[0]
+    assert "investigation_id" in report_prompts[0]
     assert investigation.final_report["observations"][0]["evidence_ids"] == [
         str(ids["evidence_id"])
     ]
+
+
+def test_investigation_id_is_not_accepted_as_a_record_citation(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, _ = investigation_db
+    ids = _seed_finding(factory, with_evidence=False)
+    investigation_id = uuid4()
+    report_data = _report(ids, cite=False)
+    report_data["summary"]["record_ids"] = [str(investigation_id)]
+    with factory() as db:
+        finding = get_finding(db, ids["finding_id"])
+        assert finding is not None
+        state = {
+            "investigation_id": str(investigation_id),
+            "retrieved_findings": [_compact_finding(finding)],
+            "retrieved_evidence": [],
+            "tool_results": [],
+        }
+
+    with pytest.raises(InvestigationReportError, match="unavailable records"):
+        _validate_report_references(
+            InvestigationReport.model_validate(report_data),
+            state,
+        )
+
+
+def test_invalid_synthesis_persists_sanitized_reason_after_retry(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, settings = investigation_db
+    ids = _seed_finding(factory)
+    invalid_report = _report(ids)
+    invalid_evidence_id = uuid4()
+    invalid_report["observations"][0]["evidence_ids"] = [
+        str(invalid_evidence_id)
+    ]
+    provider = FakeProvider(
+        plans=[_plan(ids["finding_id"])],
+        reports=[invalid_report, invalid_report],
+    )
+
+    investigation = _run(factory, settings, provider, ids)
+
+    assert investigation.status == "failed"
+    assert investigation.error_summary == {
+        "code": "invalid_synthesis_output",
+        "error_type": "InvestigationReportError",
+        "detail": (
+            "invalid synthesis output after retry (InvestigationReportError): "
+            "claim referenced unavailable evidence"
+        ),
+    }
+    report_prompts = [
+        prompt for prompt, schema in zip(provider.prompts, provider.schema_calls)
+        if schema is InvestigationReport
+    ]
+    assert len(report_prompts) == 2
+    assert "claim referenced unavailable evidence" in report_prompts[1]
+    assert str(invalid_evidence_id) not in report_prompts[1]
+    assert str(invalid_evidence_id) not in json.dumps(investigation.error_summary)
 
 
 def test_provider_failure_is_persisted_without_exception_details(
@@ -783,7 +1096,9 @@ def test_gemini_provider_uses_configured_timeout_and_maps_transport_errors(
     seen: dict[str, Any] = {}
 
     class FakeModels:
-        def generate_content(self, **_: Any) -> None:
+        def generate_content(self, **kwargs: Any) -> None:
+            config = kwargs["config"]
+            seen["temperature"] = config.temperature
             raise httpx.TimeoutException("private transport detail")
 
     class FakeClient:
@@ -809,7 +1124,191 @@ def test_gemini_provider_uses_configured_timeout_and_maps_transport_errors(
 
     assert error.value.code == "provider_error"
     assert provider.model_name == "test-model"
-    assert seen == {"api_key": "test-key", "timeout": 7000, "closed": True}
+    assert seen == {
+        "api_key": "test-key",
+        "timeout": 7000,
+        "temperature": None,
+        "closed": True,
+    }
+
+
+def test_gemini_provider_generates_with_sanitized_structured_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(
+        postgres_db="test",
+        postgres_user="test",
+        postgres_password="test",
+        gemini_api_key=SecretStr("test-key"),
+        investigation_model="test-model",
+    )
+    seen: dict[str, Any] = {}
+
+    class FakeModels:
+        def generate_content(self, **kwargs: Any) -> Any:
+            seen["model"] = kwargs["model"]
+            seen["contents"] = kwargs["contents"]
+            seen["config"] = kwargs["config"]
+            return type("Response", (), {"text": '{"summary": "ok"}'})()
+
+    class FakeClient:
+        models = FakeModels()
+
+        def __init__(self, *, api_key: str, http_options: Any) -> None:
+            seen["client_created"] = api_key == "test-key"
+            seen["timeout"] = http_options.timeout
+
+        def close(self) -> None:
+            seen["closed"] = True
+
+    monkeypatch.setattr(gemini_investigation.genai, "Client", FakeClient)
+    provider = GeminiInvestigationProvider(settings)
+
+    result = provider.generate_json(
+        prompt="A synthetic test prompt",
+        response_schema=InvestigationReport,
+    )
+
+    assert result == '{"summary": "ok"}'
+    assert seen["model"] == "test-model"
+    assert seen["contents"] == "A synthetic test prompt"
+    assert seen["client_created"] is True
+    assert seen["timeout"] == 30000
+    assert seen["closed"] is True
+    config = seen["config"]
+    assert config.response_mime_type == "application/json"
+    assert config.response_schema is None
+    schema = config.response_json_schema
+
+    def assert_supported_schema_keywords(value: Any) -> None:
+        if isinstance(value, dict):
+            assert "additionalProperties" not in value
+            assert "maxItems" not in value
+            for child in value.values():
+                assert_supported_schema_keywords(child)
+        elif isinstance(value, list):
+            for child in value:
+                assert_supported_schema_keywords(child)
+
+    assert_supported_schema_keywords(schema)
+    assert schema["properties"]["summary"]["$ref"] == "#/$defs/MaterialClaim"
+    assert "summary" in schema["required"]
+    material_claim_required = schema["$defs"]["MaterialClaim"]["required"]
+    assert "evidence_ids" in material_claim_required
+    assert "record_ids" in material_claim_required
+
+
+def test_gemini_provider_rejects_schema_pydantic_cannot_export(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class UnsupportedValue:
+        pass
+
+    class InvalidResponseSchema(BaseModel):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        value: UnsupportedValue
+
+    def unexpected_client(**_: Any) -> None:
+        pytest.fail("Gemini client should not be created for an invalid schema")
+
+    settings = Settings(
+        postgres_db="test",
+        postgres_user="test",
+        postgres_password=SecretStr("test"),
+        gemini_api_key=SecretStr("test-key"),
+        investigation_model="test-model",
+    )
+    monkeypatch.setattr(gemini_investigation.genai, "Client", unexpected_client)
+
+    with pytest.raises(PydanticInvalidForJsonSchema):
+        GeminiInvestigationProvider(settings).generate_json(
+            prompt="A synthetic test prompt",
+            response_schema=InvalidResponseSchema,
+        )
+
+
+def test_gemini_provider_rejects_empty_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(
+        postgres_db="test",
+        postgres_user="test",
+        postgres_password="test",
+        gemini_api_key=SecretStr("test-key"),
+        investigation_model="test-model",
+    )
+
+    class FakeModels:
+        def generate_content(self, **_: Any) -> Any:
+            return type("Response", (), {"text": ""})()
+
+    class FakeClient:
+        models = FakeModels()
+
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(gemini_investigation.genai, "Client", FakeClient)
+
+    with pytest.raises(GeminiInvestigationError) as error:
+        GeminiInvestigationProvider(settings).generate_json(
+            prompt="A synthetic test prompt",
+            response_schema=InvestigationReport,
+        )
+
+    assert error.value.code == "empty_provider_response"
+
+
+def test_gemini_api_error_logs_provider_message_without_prompt_or_key(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    settings = Settings(
+        postgres_db="test",
+        postgres_user="test",
+        postgres_password="test",
+        gemini_api_key=SecretStr("test-key"),
+        investigation_model="test-model",
+    )
+
+    class FakeModels:
+        def generate_content(self, **_: Any) -> None:
+            raise gemini_investigation.errors.ClientError(
+                400,
+                {
+                    "error": {
+                        "status": "INVALID_ARGUMENT",
+                        "message": "private provider details",
+                    }
+                },
+            )
+
+    class FakeClient:
+        models = FakeModels()
+
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(gemini_investigation.genai, "Client", FakeClient)
+    provider = GeminiInvestigationProvider(settings)
+
+    with caplog.at_level("WARNING"), pytest.raises(GeminiInvestigationError):
+        provider.generate_json(
+            prompt="private prompt",
+            response_schema=InvestigationReport,
+        )
+
+    assert "http_status=400" in caplog.text
+    assert "provider_status=INVALID_ARGUMENT" in caplog.text
+    assert "private provider details" in caplog.text
+    assert "private prompt" not in caplog.text
+    assert "test-key" not in caplog.text
 
 
 def test_missing_gemini_key_is_a_controlled_provider_failure(

@@ -319,6 +319,87 @@ export interface Investigation {
   completed_at: string | null;
 }
 
+export interface InvestigationReportFindingOverview {
+  finding_id: string;
+  title: string;
+  finding_type: string;
+  severity: FindingSeverity;
+  review_status: FindingStatus;
+}
+
+export interface InvestigationReportRecordReference {
+  record_type: "vendor" | "invoice" | "bank_transaction";
+  record_id: string;
+  label: string;
+  amount: string | null;
+  currency: string | null;
+  transaction_date: string | null;
+  direction: "debit" | "credit" | null;
+  source_row_number: number | null;
+}
+
+export interface InvestigationReportEvidenceCitation {
+  evidence_id: string;
+  finding_id: string;
+  evidence_type: string;
+  source_entity_type: string;
+  source_entity_id: string;
+  source_document_id: string | null;
+  source_extraction_id: string | null;
+  source_page_number: number | null;
+  source_row_number: number | null;
+  description: string;
+  source_field: string | null;
+  expected_value: string | null;
+  observed_value: string | null;
+  quoted_text: string | null;
+}
+
+export interface InvestigationReportFindingAnalysis {
+  finding_id: string;
+  title: string;
+  finding_type: string;
+  severity: FindingSeverity;
+  review_status: FindingStatus;
+  rule_id: string;
+  rule_version: string;
+  review_explanation: string;
+  related_records: InvestigationReportRecordReference[];
+  expected_amount: string | null;
+  observed_amount: string | null;
+  difference_amount: string | null;
+  currency: string | null;
+  evidence_ids: string[];
+  record_ids: string[];
+  verification_status: "evidence_cited" | "evidence_unavailable";
+}
+
+export interface InvestigationReportDocument {
+  title: string;
+  investigation_id: string;
+  version: number;
+  generated_at: string;
+  investigation_objective: string;
+  executive_summary: InvestigationMaterialClaim;
+  verified_observations: InvestigationMaterialClaim[];
+  findings_overview: InvestigationReportFindingOverview[];
+  detailed_finding_analysis: InvestigationReportFindingAnalysis[];
+  evidence_references: InvestigationReportEvidenceCitation[];
+  potential_explanations: InvestigationMaterialClaim[];
+  unverified_hypotheses: InvestigationMaterialClaim[];
+  unresolved_questions: string[];
+  recommended_human_review_actions: string[];
+  limitations_and_disclaimers: string[];
+}
+
+export interface InvestigationReportResponse {
+  investigation_id: string;
+  status: InvestigationStatus;
+  report: InvestigationReportDocument;
+  error_summary: Record<string, unknown> | null;
+  completed_at: string;
+}
+
 export interface InvestigationCreateRequest {
   user_question: string;
   finding_ids?: string[];
@@ -538,6 +619,52 @@ export function getInvestigation(
   return apiClient.get(
     `investigations/${encodeURIComponent(investigationId)}`,
   );
+}
+
+export function getInvestigationReport(
+  investigationId: string,
+): Promise<InvestigationReportResponse> {
+  return apiClient.get(
+    `investigations/${encodeURIComponent(investigationId)}/report`,
+  );
+}
+
+export async function getInvestigationReportMarkdown(
+  investigationId: string,
+): Promise<string> {
+  const apiBaseUrl = getApiBaseUrl();
+  const path = `investigations/${encodeURIComponent(investigationId)}/report/markdown`;
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl}/${path}`, {
+      method: "GET",
+      headers: { Accept: "text/markdown" },
+    });
+  } catch {
+    throw new Error(
+      "Could not connect to the LedgerLens API. Check the backend service and API URL.",
+    );
+  }
+
+  if (!response.ok) {
+    let message = `API request failed with status ${response.status}`;
+    try {
+      const body: unknown = await response.json();
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "detail" in body &&
+        typeof body.detail === "string"
+      ) {
+        message = body.detail;
+      }
+    } catch {
+      // Use the status message for non-JSON error responses.
+    }
+    throw new ApiError(message, response.status);
+  }
+
+  return response.text();
 }
 
 export function getDocuments({

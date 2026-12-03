@@ -18,6 +18,8 @@ InvestigationToolName = Literal[
     "get_invoice_details",
     "get_bank_transaction_details",
     "get_payment_allocations",
+    "get_reconciliation_records",
+    "get_financial_record_context",
     "get_vendor_payment_history",
     "compare_related_transactions",
 ]
