@@ -24,6 +24,12 @@ function resolveTsFile(candidate) {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === "next/link") {
+      return { shortCircuit: true, url: "virtual:next-link" };
+    }
+    if (specifier === "next/navigation") {
+      return { shortCircuit: true, url: "virtual:next-navigation" };
+    }
     if (specifier.startsWith("@/")) {
       const target = resolveTsFile(path.join(srcRoot, specifier.slice(2)));
       if (target) {
@@ -43,6 +49,21 @@ registerHooks({
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
+    if (url === "virtual:next-link") {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: "export default function Link() { return null; }",
+      };
+    }
+    if (url === "virtual:next-navigation") {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source:
+          'export function usePathname() { return "/"; } export function useRouter() { return { push() {}, replace() {} }; } export function useParams() { return {}; } export function redirect() {}',
+      };
+    }
     if (url.endsWith(".ts") || url.endsWith(".tsx")) {
       const filename = fileURLToPath(url);
       const source = fs.readFileSync(filename, "utf8");
@@ -65,8 +86,10 @@ registerHooks({
   },
 });
 
-const { CanonicalTransactionsCard } = await import(
-  "../src/components/documents/canonical-transactions-card.tsx"
+const { CanonicalTransactionsCard, CANONICAL_TRANSACTIONS_PAGE_SIZE } =
+  await import("../src/components/documents/canonical-transactions-card.tsx");
+const { CsvExtractionCard, CSV_ROWS_PAGE_SIZE } = await import(
+  "../src/components/documents/document-extraction-detail.tsx"
 );
 
 const SAMPLE_TRANSACTIONS = [
@@ -98,6 +121,42 @@ const SAMPLE_TRANSACTIONS = [
   },
 ];
 
+function buildSampleTransactions(count) {
+  return Array.from({ length: count }, (_, index) => {
+    const seq = String(index + 1).padStart(4, "0");
+    return {
+      id: `00000000-0000-0000-0000-${String(index + 1).padStart(12, "0")}`,
+      transaction_date: "2026-03-11",
+      description: `Vendor payment ${seq}`,
+      reference_number: `UTR-${seq}`,
+      direction: index % 2 === 0 ? "debit" : "credit",
+      amount: `${100 + index}.50`,
+      currency: "INR",
+      source_document_id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      extraction_id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      source_row_number: index + 2,
+      created_at: "2026-03-12T10:00:00Z",
+    };
+  });
+}
+
+function buildSampleCsvRows(count) {
+  return Array.from({ length: count }, (_, index) => {
+    const seq = String(index + 1).padStart(3, "0");
+    return {
+      source_row_number: index + 2,
+      transaction_date: "2026-03-11",
+      description: `CSV-DESC-${seq}`,
+      reference_number: `CSV-REF-${seq}`,
+      direction: index % 2 === 0 ? "debit" : "credit",
+      amount: `${200 + index}.25`,
+      currency: "INR",
+      status: "parsed",
+      errors: [],
+    };
+  });
+}
+
 test("renders canonical bank transactions with date, description, reference, direction, amount, currency, and count", () => {
   const html = renderToStaticMarkup(
     React.createElement(CanonicalTransactionsCard, {
@@ -124,19 +183,129 @@ test("renders canonical bank transactions with date, description, reference, dir
   assert.match(html, /2026/);
 });
 
-test("renders pagination control when total exceeds loaded transactions", () => {
-  const html = renderToStaticMarkup(
+test("paginates canonical bank transactions at 50 rows per page without rendering off-page rows", () => {
+  assert.equal(CANONICAL_TRANSACTIONS_PAGE_SIZE, 50);
+  const allTransactions = buildSampleTransactions(120);
+
+  const page1Html = renderToStaticMarkup(
     React.createElement(CanonicalTransactionsCard, {
-      transactions: SAMPLE_TRANSACTIONS,
-      total: 25,
+      transactions: allTransactions,
+      total: 120,
+      page: 0,
       isLoading: false,
       error: null,
-      onLoadMore: () => {},
+      onPageChange: () => {},
     }),
   );
 
-  assert.match(html, /Showing 2 of 25 canonical transactions/);
-  assert.match(html, /Load more transactions/);
+  assert.match(page1Html, /Showing 1[–-]50 of 120 canonical transactions/);
+  assert.match(page1Html, /Page 1 of 3/);
+  assert.equal((page1Html.match(/<tr class="border-t/g) ?? []).length, 50);
+  assert.match(page1Html, /UTR-0001/);
+  assert.match(page1Html, /UTR-0050/);
+  assert.doesNotMatch(page1Html, /UTR-0051/);
+  assert.doesNotMatch(page1Html, /UTR-0120/);
+  assert.match(page1Html, /Previous/);
+  assert.match(page1Html, /Next/);
+
+  const page2Html = renderToStaticMarkup(
+    React.createElement(CanonicalTransactionsCard, {
+      transactions: allTransactions,
+      total: 120,
+      page: 1,
+      isLoading: false,
+      error: null,
+      onPageChange: () => {},
+    }),
+  );
+
+  assert.match(page2Html, /Showing 51[–-]100 of 120 canonical transactions/);
+  assert.match(page2Html, /Page 2 of 3/);
+  assert.equal((page2Html.match(/<tr class="border-t/g) ?? []).length, 50);
+  assert.match(page2Html, /UTR-0051/);
+  assert.match(page2Html, /UTR-0100/);
+  assert.doesNotMatch(page2Html, /UTR-0050/);
+  assert.doesNotMatch(page2Html, /UTR-0101/);
+
+  const page3Html = renderToStaticMarkup(
+    React.createElement(CanonicalTransactionsCard, {
+      transactions: allTransactions,
+      total: 120,
+      page: 2,
+      isLoading: false,
+      error: null,
+      onPageChange: () => {},
+    }),
+  );
+
+  assert.match(page3Html, /Showing 101[–-]120 of 120 canonical transactions/);
+  assert.match(page3Html, /Page 3 of 3/);
+  assert.equal((page3Html.match(/<tr class="border-t/g) ?? []).length, 20);
+  assert.match(page3Html, /UTR-0101/);
+  assert.match(page3Html, /UTR-0120/);
+  assert.doesNotMatch(page3Html, /UTR-0100/);
+});
+
+test("shows loading-more indicator when fetching additional transaction pages", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(CanonicalTransactionsCard, {
+      transactions: SAMPLE_TRANSACTIONS,
+      total: 120,
+      page: 0,
+      isLoading: false,
+      isLoadingMore: true,
+      error: null,
+      onPageChange: () => {},
+    }),
+  );
+
+  assert.match(html, /Loading canonical transactions for the next page/);
+});
+
+test("paginates extracted CSV rows at 50 rows per page and preserves empty state", () => {
+  assert.equal(CSV_ROWS_PAGE_SIZE, 50);
+  const allRows = buildSampleCsvRows(120);
+
+  const page1Html = renderToStaticMarkup(
+    React.createElement(CsvExtractionCard, {
+      columnMapping: { date: "Date", description: "Description" },
+      rows: allRows,
+      initialPage: 0,
+    }),
+  );
+
+  assert.match(page1Html, /Extracted bank statement rows \(120\)/);
+  assert.match(page1Html, /Showing 1[–-]50 of 120 extracted rows/);
+  assert.match(page1Html, /Page 1 of 3/);
+  assert.equal((page1Html.match(/<tr class="border-t/g) ?? []).length, 50);
+  assert.match(page1Html, /CSV-DESC-001/);
+  assert.match(page1Html, /CSV-DESC-050/);
+  assert.doesNotMatch(page1Html, /CSV-DESC-051/);
+  assert.doesNotMatch(page1Html, /CSV-DESC-120/);
+
+  const page2Html = renderToStaticMarkup(
+    React.createElement(CsvExtractionCard, {
+      columnMapping: { date: "Date", description: "Description" },
+      rows: allRows,
+      initialPage: 1,
+    }),
+  );
+
+  assert.match(page2Html, /Showing 51[–-]100 of 120 extracted rows/);
+  assert.match(page2Html, /Page 2 of 3/);
+  assert.equal((page2Html.match(/<tr class="border-t/g) ?? []).length, 50);
+  assert.match(page2Html, /CSV-DESC-051/);
+  assert.match(page2Html, /CSV-DESC-100/);
+  assert.doesNotMatch(page2Html, /CSV-DESC-050/);
+  assert.doesNotMatch(page2Html, /CSV-DESC-101/);
+
+  const emptyHtml = renderToStaticMarkup(
+    React.createElement(CsvExtractionCard, {
+      columnMapping: {},
+      rows: [],
+    }),
+  );
+  assert.match(emptyHtml, /No CSV rows extracted/);
 });
 
 test("renders empty state when no canonical bank transactions exist", () => {

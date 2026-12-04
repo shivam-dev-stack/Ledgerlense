@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   FileSearch,
   FileText,
@@ -17,7 +19,10 @@ import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeading } from "@/components/dashboard/page-heading";
 import { StatusBadge } from "@/components/dashboard/status-badge";
-import { CanonicalTransactionsCard } from "@/components/documents/canonical-transactions-card";
+import {
+  CANONICAL_TRANSACTIONS_PAGE_SIZE,
+  CanonicalTransactionsCard,
+} from "@/components/documents/canonical-transactions-card";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
@@ -45,7 +50,8 @@ import {
 } from "@/lib/api-client";
 import { formatCurrencyAmount } from "@/lib/formatters";
 
-const TRANSACTION_PAGE_SIZE = 20;
+const TRANSACTION_FETCH_BATCH_SIZE = 100;
+export const CSV_ROWS_PAGE_SIZE = 50;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -429,19 +435,32 @@ function ValidatedInvoiceCard({
   );
 }
 
-function CsvExtractionCard({
+export function CsvExtractionCard({
   columnMapping,
   rows,
+  initialPage = 0,
 }: {
   columnMapping: Record<string, string>;
   rows: ExtractedCsvRow[];
+  initialPage?: number;
 }) {
+  const [page, setPage] = useState(initialPage);
   const mappingEntries = Object.entries(columnMapping);
+  const totalPages = Math.max(1, Math.ceil(rows.length / CSV_ROWS_PAGE_SIZE));
+  const currentPage = Math.min(Math.max(page, 0), totalPages - 1);
+  const startIndex = currentPage * CSV_ROWS_PAGE_SIZE;
+  const visibleRows = useMemo(
+    () => rows.slice(startIndex, startIndex + CSV_ROWS_PAGE_SIZE),
+    [rows, startIndex],
+  );
+  const rangeStart = visibleRows.length === 0 ? 0 : startIndex + 1;
+  const rangeEnd = startIndex + visibleRows.length;
+
   return (
     <Card className="rounded-xl border-border/80 py-0 shadow-xs">
       <CardHeader className="border-b border-border/70 px-5 py-4 sm:px-6">
         <CardTitle className="text-[15px]">
-          Extracted bank statement rows ({rows.length})
+          Extracted bank statement rows ({rows.length.toLocaleString()})
         </CardTitle>
         <CardDescription className="mt-1">
           Deterministic CSV parsing output preserved by source row number.
@@ -462,65 +481,108 @@ function CsvExtractionCard({
         ) : null}
 
         {rows.length ? (
-          <div className="overflow-x-auto rounded-lg border border-border/70">
-            <table className="w-full min-w-[720px] text-left text-xs">
-              <thead>
-                <tr className="bg-slate-50 text-muted-foreground">
-                  <th className="px-3 py-2 font-medium">Row</th>
-                  <th className="px-3 py-2 font-medium">Date</th>
-                  <th className="px-3 py-2 font-medium">Description</th>
-                  <th className="px-3 py-2 font-medium">Reference</th>
-                  <th className="px-3 py-2 font-medium">Direction</th>
-                  <th className="px-3 py-2 text-right font-medium">Amount</th>
-                  <th className="px-3 py-2 font-medium">Row status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => (
-                  <tr
-                    className="border-t border-border/60"
-                    key={row.source_row_number}
-                  >
-                    <td className="px-3 py-2 font-mono">
-                      {row.source_row_number}
-                    </td>
-                    <td className="px-3 py-2">
-                      {row.transaction_date
-                        ? formatDate(row.transaction_date)
-                        : "—"}
-                    </td>
-                    <td className="max-w-[260px] px-3 py-2">
-                      <span className="block truncate" title={row.description ?? ""}>
-                        {row.description ?? "—"}
-                      </span>
-                      {row.errors.length ? (
-                        <span className="mt-0.5 block text-rose-700">
-                          {row.errors.join("; ")}
-                        </span>
-                      ) : null}
-                    </td>
-                    <td className="px-3 py-2 font-mono">
-                      {row.reference_number ?? "—"}
-                    </td>
-                    <td className="px-3 py-2 capitalize">
-                      {row.direction ?? "—"}
-                    </td>
-                    <td className="px-3 py-2 text-right font-medium tabular-nums">
-                      {row.amount
-                        ? formatMoney(row.amount, row.currency)
-                        : "—"}
-                    </td>
-                    <td className="px-3 py-2">
-                      <StatusBadge
-                        status={
-                          row.status === "parsed" ? "Completed" : "Failed"
-                        }
-                      />
-                    </td>
+          <div className="space-y-4">
+            <div className="overflow-x-auto rounded-lg border border-border/70">
+              <table className="w-full min-w-[720px] text-left text-xs">
+                <thead>
+                  <tr className="bg-slate-50 text-muted-foreground">
+                    <th className="px-3 py-2 font-medium">Row</th>
+                    <th className="px-3 py-2 font-medium">Date</th>
+                    <th className="px-3 py-2 font-medium">Description</th>
+                    <th className="px-3 py-2 font-medium">Reference</th>
+                    <th className="px-3 py-2 font-medium">Direction</th>
+                    <th className="px-3 py-2 text-right font-medium">Amount</th>
+                    <th className="px-3 py-2 font-medium">Row status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {visibleRows.map((row) => (
+                    <tr
+                      className="border-t border-border/60"
+                      key={row.source_row_number}
+                    >
+                      <td className="px-3 py-2 font-mono">
+                        {row.source_row_number}
+                      </td>
+                      <td className="px-3 py-2">
+                        {row.transaction_date
+                          ? formatDate(row.transaction_date)
+                          : "—"}
+                      </td>
+                      <td className="max-w-[260px] px-3 py-2">
+                        <span
+                          className="block truncate"
+                          title={row.description ?? ""}
+                        >
+                          {row.description ?? "—"}
+                        </span>
+                        {row.errors.length ? (
+                          <span className="mt-0.5 block text-rose-700">
+                            {row.errors.join("; ")}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="px-3 py-2 font-mono">
+                        {row.reference_number ?? "—"}
+                      </td>
+                      <td className="px-3 py-2 capitalize">
+                        {row.direction ?? "—"}
+                      </td>
+                      <td className="px-3 py-2 text-right font-medium tabular-nums">
+                        {row.amount
+                          ? formatMoney(row.amount, row.currency)
+                          : "—"}
+                      </td>
+                      <td className="px-3 py-2">
+                        <StatusBadge
+                          status={
+                            row.status === "parsed" ? "Completed" : "Failed"
+                          }
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-col gap-3 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-xs text-muted-foreground">
+                Showing {rangeStart.toLocaleString()}–
+                {rangeEnd.toLocaleString()} of {rows.length.toLocaleString()}{" "}
+                extracted {rows.length === 1 ? "row" : "rows"} · Page{" "}
+                {(currentPage + 1).toLocaleString()} of{" "}
+                {totalPages.toLocaleString()}
+              </p>
+              {totalPages > 1 ? (
+                <div className="flex gap-2">
+                  <Button
+                    disabled={currentPage === 0}
+                    onClick={() =>
+                      setPage((current) => Math.max(0, current - 1))
+                    }
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    <ChevronLeft aria-hidden="true" />
+                    Previous
+                  </Button>
+                  <Button
+                    disabled={currentPage >= totalPages - 1}
+                    onClick={() =>
+                      setPage((current) => Math.min(totalPages - 1, current + 1))
+                    }
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    Next
+                    <ChevronRight aria-hidden="true" />
+                  </Button>
+                </div>
+              ) : null}
+            </div>
           </div>
         ) : (
           <EmptyState
@@ -559,6 +621,7 @@ export function DocumentExtractionDetail({
     BankTransaction[]
   >([]);
   const [canonicalTransactionTotal, setCanonicalTransactionTotal] = useState(0);
+  const [canonicalTransactionPage, setCanonicalTransactionPage] = useState(0);
   const [canonicalTransactionsLoading, setCanonicalTransactionsLoading] =
     useState(true);
   const [
@@ -569,6 +632,7 @@ export function DocumentExtractionDetail({
     string | null
   >(null);
   const [reloadCount, setReloadCount] = useState(0);
+  const txPageFetchInFlightRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -591,7 +655,7 @@ export function DocumentExtractionDetail({
         } else {
           try {
             const txPage = await getTransactionsByDocument(documentId, {
-              limit: TRANSACTION_PAGE_SIZE,
+              limit: TRANSACTION_FETCH_BATCH_SIZE,
               offset: 0,
             });
             transactions = txPage.items;
@@ -609,6 +673,7 @@ export function DocumentExtractionDetail({
         setCanonicalInvoices(invoices);
         setCanonicalTransactions(transactions);
         setCanonicalTransactionTotal(transactionTotal);
+        setCanonicalTransactionPage(0);
         setCanonicalTransactionsError(transactionError);
         setCanonicalTransactionsLoading(false);
         setSelectedVersion((current) =>
@@ -667,6 +732,7 @@ export function DocumentExtractionDetail({
       setNormalizationResult(null);
       setNormalizeError(null);
       if (document.document_type === "bank_statement_csv") {
+        setCanonicalTransactionPage(0);
         setCanonicalTransactionsLoading(true);
       }
       setReloadCount((current) => current + 1);
@@ -687,9 +753,10 @@ export function DocumentExtractionDetail({
     if (!document || canonicalTransactionsLoading) return;
     setCanonicalTransactionsLoading(true);
     setCanonicalTransactionsError(null);
+    setCanonicalTransactionPage(0);
     try {
       const txPage = await getTransactionsByDocument(document.id, {
-        limit: TRANSACTION_PAGE_SIZE,
+        limit: TRANSACTION_FETCH_BATCH_SIZE,
         offset: 0,
       });
       setCanonicalTransactions(txPage.items);
@@ -707,17 +774,60 @@ export function DocumentExtractionDetail({
     }
   }
 
-  async function loadMoreCanonicalTransactions() {
-    if (!document || canonicalTransactionsLoadingMore) return;
+  async function handleCanonicalTransactionPageChange(nextPage: number) {
+    if (!document || nextPage < 0) return;
+    const effectiveTotal = Math.max(
+      canonicalTransactionTotal,
+      canonicalTransactions.length,
+    );
+    const totalPages = Math.max(
+      1,
+      Math.ceil(effectiveTotal / CANONICAL_TRANSACTIONS_PAGE_SIZE),
+    );
+    const clampedPage = Math.min(nextPage, totalPages - 1);
+    const requiredCount = Math.min(
+      effectiveTotal,
+      (clampedPage + 1) * CANONICAL_TRANSACTIONS_PAGE_SIZE,
+    );
+
+    if (canonicalTransactions.length >= requiredCount) {
+      setCanonicalTransactionPage(clampedPage);
+      return;
+    }
+
+    if (txPageFetchInFlightRef.current || canonicalTransactionsLoadingMore) {
+      return;
+    }
+
+    txPageFetchInFlightRef.current = true;
     setCanonicalTransactionsLoadingMore(true);
     setCanonicalTransactionsError(null);
     try {
-      const txPage = await getTransactionsByDocument(document.id, {
-        limit: TRANSACTION_PAGE_SIZE,
-        offset: canonicalTransactions.length,
-      });
-      setCanonicalTransactions((current) => [...current, ...txPage.items]);
-      setCanonicalTransactionTotal(txPage.total);
+      let loaded = canonicalTransactions;
+      let latestTotal = effectiveTotal;
+
+      while (loaded.length < Math.min(latestTotal, requiredCount)) {
+        const txPage = await getTransactionsByDocument(document.id, {
+          limit: TRANSACTION_FETCH_BATCH_SIZE,
+          offset: loaded.length,
+        });
+        latestTotal = txPage.total;
+        if (!txPage.items.length) {
+          break;
+        }
+        loaded = [...loaded, ...txPage.items];
+      }
+
+      setCanonicalTransactions(loaded);
+      setCanonicalTransactionTotal(latestTotal);
+      const updatedTotalPages = Math.max(
+        1,
+        Math.ceil(
+          Math.max(latestTotal, loaded.length) /
+            CANONICAL_TRANSACTIONS_PAGE_SIZE,
+        ),
+      );
+      setCanonicalTransactionPage(Math.min(clampedPage, updatedTotalPages - 1));
     } catch (txLoadError) {
       setCanonicalTransactionsError(
         txLoadError instanceof Error
@@ -725,6 +835,7 @@ export function DocumentExtractionDetail({
           : "Additional canonical bank transactions could not be loaded.",
       );
     } finally {
+      txPageFetchInFlightRef.current = false;
       setCanonicalTransactionsLoadingMore(false);
     }
   }
@@ -737,6 +848,7 @@ export function DocumentExtractionDetail({
       const result = await normalizeDocument(document.id);
       setNormalizationResult(result);
       if (document.document_type === "bank_statement_csv") {
+        setCanonicalTransactionPage(0);
         setCanonicalTransactionsLoading(true);
       }
       setReloadCount((current) => current + 1);
@@ -756,18 +868,28 @@ export function DocumentExtractionDetail({
   const isSucceeded =
     activeExtraction?.extraction_status === "completed" ||
     activeExtraction?.extraction_status === "partial";
-  const pdfPages = activeExtraction
-    ? extractPdfPages(activeExtraction.raw_extraction)
-    : [];
-  const validatedInvoice = activeExtraction
-    ? extractValidatedInvoice(activeExtraction.raw_extraction)
-    : null;
-  const csvMapping = activeExtraction
-    ? extractCsvMapping(activeExtraction.raw_extraction)
-    : {};
-  const csvRows = activeExtraction
-    ? extractCsvRows(activeExtraction.raw_extraction)
-    : [];
+  const pdfPages = useMemo(
+    () =>
+      activeExtraction ? extractPdfPages(activeExtraction.raw_extraction) : [],
+    [activeExtraction],
+  );
+  const validatedInvoice = useMemo(
+    () =>
+      activeExtraction
+        ? extractValidatedInvoice(activeExtraction.raw_extraction)
+        : null,
+    [activeExtraction],
+  );
+  const csvMapping = useMemo(
+    () =>
+      activeExtraction ? extractCsvMapping(activeExtraction.raw_extraction) : {},
+    [activeExtraction],
+  );
+  const csvRows = useMemo(
+    () =>
+      activeExtraction ? extractCsvRows(activeExtraction.raw_extraction) : [],
+    [activeExtraction],
+  );
 
   const actionButtonLabel = isExtracting
     ? "Extracting…"
@@ -988,8 +1110,11 @@ export function DocumentExtractionDetail({
               error={canonicalTransactionsError}
               isLoading={canonicalTransactionsLoading}
               isLoadingMore={canonicalTransactionsLoadingMore}
-              onLoadMore={() => void loadMoreCanonicalTransactions()}
+              onPageChange={(nextPage) =>
+                void handleCanonicalTransactionPageChange(nextPage)
+              }
               onRetry={() => void retryCanonicalTransactions()}
+              page={canonicalTransactionPage}
               total={canonicalTransactionTotal}
               transactions={canonicalTransactions}
             />
@@ -1180,6 +1305,7 @@ export function DocumentExtractionDetail({
               ) : (
                 <CsvExtractionCard
                   columnMapping={csvMapping}
+                  key={activeExtraction.id}
                   rows={csvRows}
                 />
               )}
