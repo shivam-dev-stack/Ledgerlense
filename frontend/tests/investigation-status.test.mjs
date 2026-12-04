@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   canGenerateInvestigationReport,
   getInvestigationStatusPresentation,
-} from "../src/lib/investigation-status.mjs";
+} from "../src/lib/investigation-status.ts";
 
 test("presents every backend investigation status without implying verification", () => {
   const expectedLabels = new Map([

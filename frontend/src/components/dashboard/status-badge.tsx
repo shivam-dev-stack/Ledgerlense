@@ -13,6 +13,11 @@ const statusStyles: Record<string, string> = {
   critical: "border-rose-300 bg-rose-100 text-rose-800",
   high: "border-rose-200 bg-rose-50 text-rose-700",
   Completed: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  "Text extracted": "border-emerald-200 bg-emerald-50 text-emerald-800",
+  "Partially extracted": "border-amber-200 bg-amber-50 text-amber-800",
+  "Awaiting AI": "border-amber-200 bg-amber-50 text-amber-800",
+  "OCR required": "border-amber-200 bg-amber-50 text-amber-800",
+  "Extraction failed": "border-rose-200 bg-rose-50 text-rose-700",
   "Completed with evidence": "border-emerald-200 bg-emerald-50 text-emerald-800",
   "Completed with insufficient evidence":
     "border-amber-200 bg-amber-50 text-amber-800",

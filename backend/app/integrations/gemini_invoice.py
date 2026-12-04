@@ -9,7 +9,6 @@ from app.schemas.extraction import InvoiceModelOutput
 
 logger = logging.getLogger(__name__)
 
-
 class GeminiUnavailableError(Exception):
     def __init__(self, code: str) -> None:
         self.code = code
@@ -36,6 +35,7 @@ def extract_invoice_json(
         "Currency must be an ISO 4217 code only when explicitly supported by the "
         "document. The output must match the supplied JSON schema.\n\n"
     )
+    
     for page in pages:
         prompt += f"--- PAGE {page['page_number']} ---\n{page['text']}\n"
 
@@ -47,9 +47,9 @@ def extract_invoice_json(
     )
     try:
         logger.info(
-            "Starting Gemini invoice request: model=%s pages=%d",
+            "Gemini runtime configuration: model=%s timeout=%s",
             settings.gemini_model,
-            len(pages),
+            settings.gemini_timeout_seconds,
         )
 
         response = client.models.generate_content(
@@ -63,19 +63,20 @@ def extract_invoice_json(
 
     except (errors.APIError, httpx.HTTPError, TimeoutError) as exc:
         logger.exception(
-            "Gemini invoice request failed: model=%s",
+            "Gemini invoice request failed | model=%s | error_type=%s",
             settings.gemini_model,
+            type(exc).__name__,
         )
 
         if isinstance(exc, errors.APIError):
-            logger.warning(
-                "Gemini invoice extraction failed: status=%s message=%s",
+            logger.error(
+                "Gemini API error | status=%s | message=%s",
                 exc.code,
                 exc.message,
             )
         else:
-            logger.warning(
-                "Gemini invoice extraction failed: type=%s message=%s",
+            logger.error(
+                "Gemini transport error | type=%s | message=%s",
                 type(exc).__name__,
                 str(exc)[:500],
             )
@@ -83,7 +84,7 @@ def extract_invoice_json(
         raise GeminiUnavailableError("provider_error") from exc
 
     finally:
-            client.close()
+        client.close()
 
     response_text = response.text
     if not response_text:

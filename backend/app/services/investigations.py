@@ -126,11 +126,6 @@ def create_investigation(
         db.rollback()
         raise InvestigationPersistenceError from exc
 
-    if not catalog:
-        raise InvestigationInputError(
-            "No eligible findings are available. Run anomaly detection first."
-        )
-
     requested_ids = request.finding_ids or []
     investigation = Investigation(
         user_question=request.user_question,
@@ -194,7 +189,7 @@ def create_investigation(
         investigation.status = status
         investigation.final_report = (
             result.get("final_report")
-            if workflow_status == "completed_with_evidence"
+            if workflow_status == "completed"
             else None
         )
         investigation.execution_metadata = execution_metadata

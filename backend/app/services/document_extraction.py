@@ -108,7 +108,12 @@ def extract_document(
     except SQLAlchemyError as exc:
         raise ExtractionPersistenceError from exc
 
-    if latest is not None and not force:
+    can_retry_awaiting_ai = (
+        latest is not None
+        and latest.extraction_status == "awaiting_ai"
+        and settings.gemini_api_key is not None
+    )
+    if latest is not None and not force and not can_retry_awaiting_ai:
         return latest
     if document.processing_status not in {"uploaded", "queued", "completed", "failed"}:
         raise InvalidExtractionTransitionError

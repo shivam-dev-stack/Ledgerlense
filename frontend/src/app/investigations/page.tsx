@@ -34,7 +34,7 @@ import {
   type Investigation,
   type InvestigationStatus,
 } from "@/lib/api-client";
-import { getInvestigationStatusPresentation } from "@/lib/investigation-status.ts";
+import { getInvestigationStatusPresentation } from "@/lib/investigation-status";
 
 const PAGE_SIZE = 20;
 const FINDING_CHOICE_LIMIT = 100;

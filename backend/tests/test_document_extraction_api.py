@@ -6,6 +6,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -16,6 +17,7 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
 from app.models import Document
+from app.services import pdf_extraction
 from app.storage.local import LocalFileStorage
 from scripts.generate_synthetic_data import generate_dataset
 
@@ -208,3 +210,107 @@ async def test_extraction_response_is_json_serializable(
 
     assert response.status_code == 200
     assert json.loads(response.text)["raw_extraction"]["rows"][0]["amount"]
+
+
+@pytest.mark.anyio
+async def test_awaiting_ai_pdf_retries_without_force_once_gemini_is_available(
+    extraction_storage: LocalFileStorage,
+    synthetic_dataset: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    canonical = json.loads(
+        (synthetic_dataset / "canonical_data.json").read_text(encoding="utf-8")
+    )
+    invoice = canonical["invoices"][0]
+    pdf_path = synthetic_dataset / "invoices" / invoice["document_filename"]
+    content = pdf_path.read_bytes()
+    pages = pdf_extraction.extract_pdf_pages(content)
+    page_text = " ".join(str(pages[0]["text"]).split())
+
+    def fake_extract_invoice_json(*, pages: list[dict], settings: Settings) -> str:
+        assert settings.gemini_api_key is not None
+        return json.dumps(
+            {
+                "invoice_number": invoice["invoice_number"],
+                "vendor_name": invoice["vendor_name"],
+                "invoice_date": invoice["issue_date"],
+                "due_date": invoice["due_date"],
+                "currency": invoice["currency"],
+                "subtotal": invoice["subtotal"],
+                "tax_amount": invoice["tax_amount"],
+                "total_amount": invoice["total_amount"],
+                "purchase_order_number": None,
+                "line_items": [],
+                "field_evidence": [
+                    {
+                        "field_name": "invoice_number",
+                        "page_number": 1,
+                        "snippet": invoice["invoice_number"],
+                    },
+                    {
+                        "field_name": "vendor_name",
+                        "page_number": 1,
+                        "snippet": invoice["vendor_name"],
+                    },
+                    {
+                        "field_name": "invoice_date",
+                        "page_number": 1,
+                        "snippet": invoice["issue_date"],
+                    },
+                    {
+                        "field_name": "due_date",
+                        "page_number": 1,
+                        "snippet": invoice["due_date"],
+                    },
+                    {
+                        "field_name": "currency",
+                        "page_number": 1,
+                        "snippet": invoice["currency"],
+                    },
+                    {
+                        "field_name": "subtotal",
+                        "page_number": 1,
+                        "snippet": invoice["subtotal"],
+                    },
+                    {
+                        "field_name": "tax_amount",
+                        "page_number": 1,
+                        "snippet": invoice["tax_amount"],
+                    },
+                    {
+                        "field_name": "total_amount",
+                        "page_number": 1,
+                        "snippet": f"Total due {invoice['currency']} {invoice['total_amount']}"
+                        if f"Total due {invoice['currency']} {invoice['total_amount']}"
+                        in page_text
+                        else invoice["total_amount"],
+                    },
+                ],
+            }
+        )
+
+    async with _api_client() as client:
+        uploaded = await _upload(client, "invoice.pdf", content, "application/pdf")
+        document_id = uploaded.json()["id"]
+        first = await client.post(f"/api/v1/documents/{document_id}/extract")
+        assert first.status_code == 200
+        assert first.json()["extraction_status"] == "awaiting_ai"
+
+        monkeypatch.setattr(
+            pdf_extraction, "extract_invoice_json", fake_extract_invoice_json
+        )
+        app.dependency_overrides[get_settings] = lambda: Settings(
+            postgres_db="test",
+            postgres_user="test",
+            postgres_password="test",
+            upload_dir=extraction_storage._root,
+            max_upload_size_bytes=5 * 1024 * 1024,
+            gemini_api_key=SecretStr("test-key"),
+        )
+        retried = await client.post(f"/api/v1/documents/{document_id}/extract")
+        document = await client.get(f"/api/v1/documents/{document_id}")
+
+    assert retried.status_code == 200
+    assert retried.json()["extraction_version"] == 2
+    assert retried.json()["extraction_status"] == "completed"
+    assert document.json()["processing_status"] == "completed"

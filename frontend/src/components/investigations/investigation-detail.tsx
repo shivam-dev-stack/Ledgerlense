@@ -33,7 +33,7 @@ import {
 import {
   canGenerateInvestigationReport,
   getInvestigationStatusPresentation,
-} from "@/lib/investigation-status.ts";
+} from "@/lib/investigation-status";
 import { InvestigationReportPanel } from "@/components/investigations/investigation-report-panel";
 
 function formatStatus(value: string) {

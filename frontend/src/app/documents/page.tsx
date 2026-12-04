@@ -7,6 +7,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import Link from "next/link";
 import {
   AlertCircle,
   CheckCircle2,
@@ -17,7 +18,13 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { ApiError, getDocuments, uploadDocument, extractDocument } from "@/lib/api-client";
+import {
+  ApiError,
+  extractDocument,
+  getDocumentExtractions,
+  getDocuments,
+  uploadDocument,
+} from "@/lib/api-client";
 import type {
   DocumentMetadata,
   DocumentProcessingStatus,
@@ -27,7 +34,7 @@ import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeading } from "@/components/dashboard/page-heading";
 import { StatusBadge } from "@/components/dashboard/status-badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -178,6 +185,28 @@ export default function DocumentsPage() {
     Record<string, string>
   >({});
 
+  const hydrateLatestExtractions = useCallback(
+    async (items: DocumentMetadata[]) => {
+      if (!items.length) return;
+      const results = await Promise.allSettled(
+        items.map(async (item) => ({
+          documentId: item.id,
+          extractions: await getDocumentExtractions(item.id),
+        })),
+      );
+      const updates: Record<string, DocumentExtractionMetadata> = {};
+      for (const entry of results) {
+        if (entry.status === "fulfilled" && entry.value.extractions.length > 0) {
+          updates[entry.value.documentId] = entry.value.extractions[0];
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        setExtractionResults((current) => ({ ...current, ...updates }));
+      }
+    },
+    [],
+  );
+
   const loadDocuments = useCallback(async (reset = true) => {
     if (reset) {
       setIsLoading(true);
@@ -194,6 +223,7 @@ export default function DocumentsPage() {
       );
       setTotal(page.total);
       setListError(null);
+      void hydrateLatestExtractions(page.items);
     } catch (error) {
       setListError(
         error instanceof Error
@@ -204,7 +234,7 @@ export default function DocumentsPage() {
       setIsLoading(false);
       setIsLoadingMore(false);
     }
-  }, [documents.length]);
+  }, [documents.length, hydrateLatestExtractions]);
 
   async function handleExtract(documentId: string) {
     if (extractingDocumentId) return;
@@ -217,13 +247,33 @@ export default function DocumentsPage() {
       return next;
     });
 
+    const existingExtraction = extractionResults[documentId];
+    const existingDocument = documents.find((doc) => doc.id === documentId);
+    const shouldForce = Boolean(
+      existingExtraction ||
+        existingDocument?.processing_status === "completed" ||
+        existingDocument?.processing_status === "failed",
+    );
+
     try {
-      const result = await extractDocument(documentId);
+      const result = await extractDocument(documentId, shouldForce);
 
       setExtractionResults((current) => ({
         ...current,
         [documentId]: result,
       }));
+      const nextStatus: DocumentProcessingStatus =
+        result.extraction_status === "completed" ||
+        result.extraction_status === "partial"
+          ? "completed"
+          : "failed";
+      setDocuments((current) =>
+        current.map((doc) =>
+          doc.id === documentId
+            ? { ...doc, processing_status: nextStatus }
+            : doc,
+        ),
+      );
     } catch (error) {
       const message =
         error instanceof ApiError
@@ -558,12 +608,13 @@ export default function DocumentsPage() {
                             className="max-w-[260px] px-5 py-4 font-medium sm:px-6"
                             scope="row"
                           >
-                            <span
-                              className="block truncate text-foreground"
+                            <Link
+                              className="block truncate text-foreground hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                              href={`/documents/${encodeURIComponent(document.id)}`}
                               title={document.original_filename}
                             >
                               {document.original_filename}
-                            </span>
+                            </Link>
                             <span className="mt-1 block text-xs font-normal text-muted-foreground">
                               {formatFileSize(document.file_size)}
                             </span>
@@ -628,13 +679,41 @@ export default function DocumentsPage() {
 
                                 {extractingDocumentId === document.id
                                   ? "Extracting…"
-                                  : "Extract text"}
+                                  : extractionResults[document.id]
+                                        ?.extraction_status === "awaiting_ai" ||
+                                      extractionResults[document.id]
+                                        ?.extraction_status === "failed" ||
+                                      document.processing_status === "failed"
+                                    ? "Retry extraction"
+                                    : extractionResults[document.id]
+                                      ? "Re-extract"
+                                      : "Extract text"}
                               </Button>
 
                               {extractionResults[document.id]?.extraction_status ===
+                                "completed" ||
+                              extractionResults[document.id]?.extraction_status ===
+                                "partial" ? (
+                                <Link
+                                  className={buttonVariants({
+                                    size: "sm",
+                                    variant: "ghost",
+                                  })}
+                                  href={`/documents/${encodeURIComponent(document.id)}`}
+                                >
+                                  View extracted text
+                                </Link>
+                              ) : null}
+
+                              {extractionResults[document.id]?.extraction_status ===
                                 "awaiting_ai" ? (
-                                <span className="max-w-[180px] text-xs text-amber-700">
-                                  Raw extraction is available; AI structuring is pending.
+                                <span className="max-w-[200px] text-xs text-amber-700">
+                                  Raw extraction is available; AI structuring is pending
+                                  {typeof extractionResults[document.id]
+                                    .validation_errors?.[0]?.code === "string"
+                                    ? ` (${String(extractionResults[document.id].validation_errors[0].code)})`
+                                    : ""}
+                                  .
                                 </span>
                               ) : null}
                             </div>

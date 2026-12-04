@@ -427,6 +427,53 @@ export type ExtractionStatus =
   | "awaiting_ai"
   | "failed";
 
+export interface ExtractedPdfPage {
+  page_number: number;
+  text: string;
+}
+
+export interface ExtractedInvoiceLineItem {
+  description: string | null;
+  quantity: string | null;
+  unit_price: string | null;
+  tax_amount: string | null;
+  line_total: string | null;
+}
+
+export interface ExtractedInvoiceEvidence {
+  field_name: string;
+  page_number: number;
+  snippet: string;
+}
+
+export interface ValidatedInvoiceExtraction {
+  invoice_number: string | null;
+  vendor_name: string | null;
+  invoice_date: string | null;
+  due_date: string | null;
+  currency: string | null;
+  subtotal: string | null;
+  tax_amount: string | null;
+  total_amount: string | null;
+  purchase_order_number: string | null;
+  line_items: ExtractedInvoiceLineItem[];
+  field_evidence: ExtractedInvoiceEvidence[];
+}
+
+export interface ExtractedCsvRow {
+  source_row_number: number;
+  source_values?: Record<string, string>;
+  source_cells?: string[];
+  transaction_date: string | null;
+  description: string | null;
+  reference_number: string | null;
+  direction: "debit" | "credit" | null;
+  amount: string | null;
+  currency: string | null;
+  status: "parsed" | "invalid";
+  errors: string[];
+}
+
 export interface DocumentExtractionMetadata {
   id: string;
   document_id: string;
@@ -707,6 +754,10 @@ export function getDocuments({
     offset: String(offset),
   });
   return apiClient.get(`documents?${query.toString()}`);
+}
+
+export function getDocument(documentId: string): Promise<DocumentMetadata> {
+  return apiClient.get(`documents/${encodeURIComponent(documentId)}`);
 }
 
 export function extractDocument(

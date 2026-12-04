@@ -7,9 +7,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
 
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = BACKEND_ROOT.parent
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file="../.env",
+        env_file=REPO_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -40,6 +44,11 @@ class Settings(BaseSettings):
     @property
     def effective_investigation_timeout_seconds(self) -> int:
         return self.investigation_timeout_seconds or self.gemini_timeout_seconds
+
+    @field_validator("upload_dir", mode="after")
+    @classmethod
+    def resolve_relative_upload_dir(cls, value: Path) -> Path:
+        return value if value.is_absolute() else (BACKEND_ROOT / value).resolve()
 
     @field_validator("gemini_api_key", mode="before")
     @classmethod

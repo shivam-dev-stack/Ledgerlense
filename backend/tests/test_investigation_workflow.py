@@ -1666,6 +1666,85 @@ async def test_investigation_api_create_list_get_and_report(
         assert missing_markdown.status_code == 404
 
 
+@pytest.mark.anyio
+async def test_investigation_api_insufficient_evidence_persists_final_report_and_serves_report(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    factory, _ = investigation_db
+    ids = _seed_finding(factory, with_evidence=False)
+    empty_report = _report(ids, cite=False)
+    empty_report["limitations"] = [
+        "No evidence records are attached to this finding."
+    ]
+    provider = FakeProvider(
+        plans=[_plan(ids["finding_id"], "get_finding_evidence")],
+        reports=[empty_report],
+    )
+    app.dependency_overrides[get_investigation_provider] = lambda: provider
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/api/v1/investigations",
+            json={
+                "user_question": "Review finding without stored evidence",
+                "finding_ids": [str(ids["finding_id"])],
+            },
+        )
+        assert response.status_code == 201
+        body = response.json()
+        assert body["status"] == "completed_insufficient_evidence"
+        assert body["final_report"] is not None
+
+        investigation_id = body["id"]
+        report_response = await client.get(
+            f"/api/v1/investigations/{investigation_id}/report"
+        )
+        assert report_response.status_code == 200
+        assert (
+            report_response.json()["report"]["detailed_finding_analysis"][0][
+                "verification_status"
+            ]
+            == "evidence_unavailable"
+        )
+
+        markdown_response = await client.get(
+            f"/api/v1/investigations/{investigation_id}/report/markdown"
+        )
+        assert markdown_response.status_code == 200
+
+
+@pytest.mark.anyio
+async def test_investigation_api_without_available_findings_persists_failed_record(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+) -> None:
+    provider = FakeProvider(plans=[], reports=[])
+    app.dependency_overrides[get_investigation_provider] = lambda: provider
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/api/v1/investigations",
+            json={"user_question": "Review recent discrepancies"},
+        )
+        assert response.status_code == 201
+        body = response.json()
+        assert body["status"] == "failed"
+        assert body["final_report"] is None
+        assert body["error_summary"] == {
+            "code": "no_findings_available",
+            "error_type": "InvestigationEvidenceError",
+        }
+        assert provider.prompts == []
+
+        report_response = await client.get(
+            f"/api/v1/investigations/{body['id']}/report"
+        )
+        assert report_response.status_code == 409
+
+
 def test_tool_id_schema_rejects_invalid_ids_and_plan_tool_names(
 ) -> None:
     with pytest.raises(ValidationError):
