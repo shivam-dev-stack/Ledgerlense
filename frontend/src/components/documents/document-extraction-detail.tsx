@@ -6,6 +6,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
+  CheckCircle2,
   Copy,
   FileSearch,
   FileText,
@@ -16,6 +17,7 @@ import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeading } from "@/components/dashboard/page-heading";
 import { StatusBadge } from "@/components/dashboard/status-badge";
+import { CanonicalTransactionsCard } from "@/components/documents/canonical-transactions-card";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
@@ -29,13 +31,21 @@ import {
   extractDocument,
   getDocument,
   getDocumentExtractions,
+  getInvoicesByDocument,
+  getTransactionsByDocument,
+  normalizeDocument,
+  type BankTransaction,
   type DocumentExtractionMetadata,
   type DocumentMetadata,
+  type DocumentNormalizationResult,
   type ExtractedCsvRow,
   type ExtractedPdfPage,
+  type Invoice,
   type ValidatedInvoiceExtraction,
 } from "@/lib/api-client";
 import { formatCurrencyAmount } from "@/lib/formatters";
+
+const TRANSACTION_PAGE_SIZE = 20;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -540,6 +550,24 @@ export function DocumentExtractionDetail({
   const [errorDocumentId, setErrorDocumentId] = useState<string | null>(null);
   const [isExtracting, setIsExtracting] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
+  const [isNormalizing, setIsNormalizing] = useState(false);
+  const [normalizationResult, setNormalizationResult] =
+    useState<DocumentNormalizationResult | null>(null);
+  const [normalizeError, setNormalizeError] = useState<string | null>(null);
+  const [canonicalInvoices, setCanonicalInvoices] = useState<Invoice[]>([]);
+  const [canonicalTransactions, setCanonicalTransactions] = useState<
+    BankTransaction[]
+  >([]);
+  const [canonicalTransactionTotal, setCanonicalTransactionTotal] = useState(0);
+  const [canonicalTransactionsLoading, setCanonicalTransactionsLoading] =
+    useState(true);
+  const [
+    canonicalTransactionsLoadingMore,
+    setCanonicalTransactionsLoadingMore,
+  ] = useState(false);
+  const [canonicalTransactionsError, setCanonicalTransactionsError] = useState<
+    string | null
+  >(null);
   const [reloadCount, setReloadCount] = useState(0);
 
   useEffect(() => {
@@ -551,8 +579,38 @@ export function DocumentExtractionDetail({
           getDocumentExtractions(documentId),
         ]);
         if (!active) return;
+        let invoices: Invoice[] = [];
+        let transactions: BankTransaction[] = [];
+        let transactionTotal = 0;
+        let transactionError: string | null = null;
+        if (doc.document_type === "invoice_pdf") {
+          const invoicePage = await getInvoicesByDocument(documentId).catch(
+            () => null,
+          );
+          if (invoicePage) invoices = invoicePage.items;
+        } else {
+          try {
+            const txPage = await getTransactionsByDocument(documentId, {
+              limit: TRANSACTION_PAGE_SIZE,
+              offset: 0,
+            });
+            transactions = txPage.items;
+            transactionTotal = txPage.total;
+          } catch (txLoadError) {
+            transactionError =
+              txLoadError instanceof Error
+                ? txLoadError.message
+                : "Canonical bank transactions could not be loaded.";
+          }
+        }
+        if (!active) return;
         setDocument(doc);
         setExtractions(history);
+        setCanonicalInvoices(invoices);
+        setCanonicalTransactions(transactions);
+        setCanonicalTransactionTotal(transactionTotal);
+        setCanonicalTransactionsError(transactionError);
+        setCanonicalTransactionsLoading(false);
         setSelectedVersion((current) =>
           current !== null &&
           history.some((item) => item.extraction_version === current)
@@ -570,6 +628,7 @@ export function DocumentExtractionDetail({
             ? loadError.message
             : "Document extraction details could not be loaded.",
         );
+        setCanonicalTransactionsLoading(false);
       } finally {
         if (active) setIsLoading(false);
       }
@@ -605,6 +664,11 @@ export function DocumentExtractionDetail({
     try {
       const result = await extractDocument(document.id, shouldForce);
       setSelectedVersion(result.extraction_version);
+      setNormalizationResult(null);
+      setNormalizeError(null);
+      if (document.document_type === "bank_statement_csv") {
+        setCanonicalTransactionsLoading(true);
+      }
       setReloadCount((current) => current + 1);
     } catch (actionError) {
       setExtractError(
@@ -616,6 +680,76 @@ export function DocumentExtractionDetail({
       );
     } finally {
       setIsExtracting(false);
+    }
+  }
+
+  async function retryCanonicalTransactions() {
+    if (!document || canonicalTransactionsLoading) return;
+    setCanonicalTransactionsLoading(true);
+    setCanonicalTransactionsError(null);
+    try {
+      const txPage = await getTransactionsByDocument(document.id, {
+        limit: TRANSACTION_PAGE_SIZE,
+        offset: 0,
+      });
+      setCanonicalTransactions(txPage.items);
+      setCanonicalTransactionTotal(txPage.total);
+    } catch (txLoadError) {
+      setCanonicalTransactions([]);
+      setCanonicalTransactionTotal(0);
+      setCanonicalTransactionsError(
+        txLoadError instanceof Error
+          ? txLoadError.message
+          : "Canonical bank transactions could not be loaded.",
+      );
+    } finally {
+      setCanonicalTransactionsLoading(false);
+    }
+  }
+
+  async function loadMoreCanonicalTransactions() {
+    if (!document || canonicalTransactionsLoadingMore) return;
+    setCanonicalTransactionsLoadingMore(true);
+    setCanonicalTransactionsError(null);
+    try {
+      const txPage = await getTransactionsByDocument(document.id, {
+        limit: TRANSACTION_PAGE_SIZE,
+        offset: canonicalTransactions.length,
+      });
+      setCanonicalTransactions((current) => [...current, ...txPage.items]);
+      setCanonicalTransactionTotal(txPage.total);
+    } catch (txLoadError) {
+      setCanonicalTransactionsError(
+        txLoadError instanceof Error
+          ? txLoadError.message
+          : "Additional canonical bank transactions could not be loaded.",
+      );
+    } finally {
+      setCanonicalTransactionsLoadingMore(false);
+    }
+  }
+
+  async function runNormalization() {
+    if (!document || isNormalizing || isExtracting) return;
+    setIsNormalizing(true);
+    setNormalizeError(null);
+    try {
+      const result = await normalizeDocument(document.id);
+      setNormalizationResult(result);
+      if (document.document_type === "bank_statement_csv") {
+        setCanonicalTransactionsLoading(true);
+      }
+      setReloadCount((current) => current + 1);
+    } catch (actionError) {
+      setNormalizeError(
+        actionError instanceof ApiError
+          ? actionError.message
+          : actionError instanceof Error
+            ? actionError.message
+            : "Normalization failed. Please try again.",
+      );
+    } finally {
+      setIsNormalizing(false);
     }
   }
 
@@ -652,8 +786,15 @@ export function DocumentExtractionDetail({
           <div className="flex flex-wrap gap-2">
             {document ? (
               <Button
-                disabled={isExtracting || loadingCurrentDocument}
+                disabled={
+                  isExtracting || isNormalizing || loadingCurrentDocument
+                }
                 onClick={() => void runExtraction()}
+                variant={
+                  document.processing_status === "completed" && isSucceeded
+                    ? "outline"
+                    : "default"
+                }
               >
                 {isExtracting ? (
                   <LoaderCircle aria-hidden="true" className="animate-spin" />
@@ -661,6 +802,23 @@ export function DocumentExtractionDetail({
                   <FileText aria-hidden="true" />
                 )}
                 {actionButtonLabel}
+              </Button>
+            ) : null}
+            {document &&
+            document.processing_status === "completed" &&
+            isSucceeded ? (
+              <Button
+                disabled={
+                  isNormalizing || isExtracting || loadingCurrentDocument
+                }
+                onClick={() => void runNormalization()}
+              >
+                {isNormalizing ? (
+                  <LoaderCircle aria-hidden="true" className="animate-spin" />
+                ) : (
+                  <CheckCircle2 aria-hidden="true" />
+                )}
+                {isNormalizing ? "Normalizing…" : "Normalize"}
               </Button>
             ) : null}
             <Link
@@ -721,6 +879,120 @@ export function DocumentExtractionDetail({
               />
               {extractError}
             </div>
+          ) : null}
+
+          {normalizeError ? (
+            <div
+              aria-live="assertive"
+              className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
+              role="alert"
+            >
+              <AlertCircle
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0"
+              />
+              {normalizeError}
+            </div>
+          ) : null}
+
+          {normalizationResult || canonicalInvoices.length > 0 ? (
+            <Card className="rounded-xl border-border/80 py-0 shadow-xs">
+              <CardHeader className="border-b border-border/70 px-5 py-4 sm:px-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-[15px]">
+                      Canonical normalization
+                    </CardTitle>
+                    <CardDescription className="mt-1">
+                      Canonical financial records persisted from validated
+                      extractions.
+                    </CardDescription>
+                  </div>
+                  {normalizationResult ? (
+                    <StatusBadge
+                      status={
+                        normalizationResult.created_count > 0
+                          ? "Normalized"
+                          : normalizationResult.existing_count > 0
+                            ? "Already normalized"
+                            : "Skipped"
+                      }
+                    />
+                  ) : (
+                    <StatusBadge status="Normalized" />
+                  )}
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3 p-5 text-sm sm:p-6">
+                {normalizationResult ? (
+                  <div className="space-y-2 text-xs">
+                    <p className="text-muted-foreground">
+                      Extraction version {normalizationResult.extraction_version}{" "}
+                      · {normalizationResult.created_count} created ·{" "}
+                      {normalizationResult.existing_count} existing ·{" "}
+                      {normalizationResult.skipped_count} skipped
+                    </p>
+                    {normalizationResult.results.some(
+                      (row) => row.duplicate_invoice_ids.length > 0,
+                    ) ? (
+                      <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
+                        An invoice with the same vendor, invoice number, and
+                        currency already exists in canonical storage. Both
+                        records are preserved and flagged for review.
+                      </p>
+                    ) : null}
+                    {normalizationResult.results.some(
+                      (row) => row.errors.length > 0,
+                    ) ? (
+                      <ul className="space-y-1 text-rose-700">
+                        {normalizationResult.results
+                          .flatMap((row) => row.errors)
+                          .map((err, index) => (
+                            <li key={index}>{err}</li>
+                          ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {canonicalInvoices.length > 0 ? (
+                  <ul className="space-y-2">
+                    {canonicalInvoices.map((inv) => (
+                      <li
+                        className="rounded-lg border border-border/70 bg-slate-50/70 p-3 text-xs"
+                        key={inv.id}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-foreground">
+                            {inv.vendor.display_name} · {inv.invoice_number}
+                          </span>
+                          <span className="font-semibold tabular-nums">
+                            {formatCurrencyAmount(inv.total_amount, inv.currency)}
+                          </span>
+                        </div>
+                        <p className="mt-1 break-all font-mono text-[11px] text-muted-foreground">
+                          Canonical Invoice {inv.id} · Extraction {inv.extraction_id} ·{" "}
+                          {inv.items.length}{" "}
+                          {inv.items.length === 1 ? "line item" : "line items"}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {document.document_type === "bank_statement_csv" ? (
+            <CanonicalTransactionsCard
+              error={canonicalTransactionsError}
+              isLoading={canonicalTransactionsLoading}
+              isLoadingMore={canonicalTransactionsLoadingMore}
+              onLoadMore={() => void loadMoreCanonicalTransactions()}
+              onRetry={() => void retryCanonicalTransactions()}
+              total={canonicalTransactionTotal}
+              transactions={canonicalTransactions}
+            />
           ) : null}
 
           <Card className="rounded-xl border-border/80 py-0 shadow-xs">

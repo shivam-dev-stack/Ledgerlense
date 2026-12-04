@@ -51,6 +51,7 @@ def list_invoices_endpoint(
     vendor_id: UUID | None = None,
     invoice_number: Annotated[str | None, Query(min_length=1, max_length=255)] = None,
     currency: Annotated[str | None, Query(min_length=3, max_length=3)] = None,
+    source_document_id: UUID | None = None,
 ) -> InvoicePage:
     try:
         items, total = list_invoices(
@@ -60,6 +61,7 @@ def list_invoices_endpoint(
             vendor_id=vendor_id,
             invoice_number=invoice_number,
             currency=currency,
+            source_document_id=source_document_id,
         )
     except ValueError as exc:
         raise HTTPException(

@@ -21,19 +21,25 @@ import {
 import {
   ApiError,
   extractDocument,
+  getDocument,
   getDocumentExtractions,
   getDocuments,
+  getInvoicesByDocument,
+  getTransactionsByDocument,
+  normalizeDocument,
   uploadDocument,
 } from "@/lib/api-client";
 import type {
+  DocumentExtractionMetadata,
   DocumentMetadata,
+  DocumentNormalizationResult,
   DocumentProcessingStatus,
-  DocumentExtractionMetadata
 } from "@/lib/api-client";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeading } from "@/components/dashboard/page-heading";
 import { StatusBadge } from "@/components/dashboard/status-badge";
+import { DocumentNormalizeAction } from "@/components/documents/document-normalize-action";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
@@ -173,6 +179,7 @@ export default function DocumentsPage() {
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadInFlightRef = useRef(false);
+  const normalizeInFlightRef = useRef(false);
   const initialLoadStartedRef = useRef(false);
   const [extractingDocumentId, setExtractingDocumentId] =
     useState<string | null>(null);
@@ -181,28 +188,95 @@ export default function DocumentsPage() {
     Record<string, DocumentExtractionMetadata>
   >({});
 
+  const [hydratingDocumentIds, setHydratingDocumentIds] = useState<
+    Record<string, boolean>
+  >({});
+
   const [extractionErrors, setExtractionErrors] = useState<
     Record<string, string>
   >({});
 
-  const hydrateLatestExtractions = useCallback(
+  const [normalizingDocumentId, setNormalizingDocumentId] = useState<
+    string | null
+  >(null);
+
+  const [normalizationResults, setNormalizationResults] = useState<
+    Record<string, DocumentNormalizationResult>
+  >({});
+
+  const [persistedNormalizedByDoc, setPersistedNormalizedByDoc] = useState<
+    Record<string, boolean>
+  >({});
+
+  const [normalizationErrors, setNormalizationErrors] = useState<
+    Record<string, string>
+  >({});
+
+  const hydrateDocumentStates = useCallback(
     async (items: DocumentMetadata[]) => {
       if (!items.length) return;
+      setHydratingDocumentIds((current) => {
+        const next = { ...current };
+        for (const item of items) next[item.id] = true;
+        return next;
+      });
       const results = await Promise.allSettled(
-        items.map(async (item) => ({
-          documentId: item.id,
-          extractions: await getDocumentExtractions(item.id),
-        })),
+        items.map(async (item) => {
+          const extractions = await getDocumentExtractions(item.id);
+          const latest = extractions[0];
+          let isNormalized = false;
+          if (
+            item.processing_status === "completed" &&
+            latest &&
+            (latest.extraction_status === "completed" ||
+              latest.extraction_status === "partial")
+          ) {
+            if (item.document_type === "invoice_pdf") {
+              const invoicePage = await getInvoicesByDocument(item.id).catch(
+                () => null,
+              );
+              isNormalized = Boolean(
+                invoicePage?.items.some((inv) => inv.extraction_id === latest.id),
+              );
+            } else {
+              const txPage = await getTransactionsByDocument(item.id, {
+                limit: 20,
+                offset: 0,
+              }).catch(() => null);
+              isNormalized = Boolean(
+                txPage?.items.some((tx) => tx.extraction_id === latest.id),
+              );
+            }
+          }
+          return {
+            documentId: item.id,
+            latest,
+            isNormalized,
+          };
+        }),
       );
-      const updates: Record<string, DocumentExtractionMetadata> = {};
+      const extractionUpdates: Record<string, DocumentExtractionMetadata> = {};
+      const normalizedUpdates: Record<string, boolean> = {};
       for (const entry of results) {
-        if (entry.status === "fulfilled" && entry.value.extractions.length > 0) {
-          updates[entry.value.documentId] = entry.value.extractions[0];
+        if (entry.status === "fulfilled") {
+          if (entry.value.latest) {
+            extractionUpdates[entry.value.documentId] = entry.value.latest;
+          }
+          normalizedUpdates[entry.value.documentId] = entry.value.isNormalized;
         }
       }
-      if (Object.keys(updates).length > 0) {
-        setExtractionResults((current) => ({ ...current, ...updates }));
+      if (Object.keys(extractionUpdates).length > 0) {
+        setExtractionResults((current) => ({ ...current, ...extractionUpdates }));
       }
+      setPersistedNormalizedByDoc((current) => ({
+        ...current,
+        ...normalizedUpdates,
+      }));
+      setHydratingDocumentIds((current) => {
+        const next = { ...current };
+        for (const item of items) delete next[item.id];
+        return next;
+      });
     },
     [],
   );
@@ -223,7 +297,7 @@ export default function DocumentsPage() {
       );
       setTotal(page.total);
       setListError(null);
-      void hydrateLatestExtractions(page.items);
+      void hydrateDocumentStates(page.items);
     } catch (error) {
       setListError(
         error instanceof Error
@@ -234,10 +308,10 @@ export default function DocumentsPage() {
       setIsLoading(false);
       setIsLoadingMore(false);
     }
-  }, [documents.length, hydrateLatestExtractions]);
+  }, [documents.length, hydrateDocumentStates]);
 
   async function handleExtract(documentId: string) {
-    if (extractingDocumentId) return;
+    if (extractingDocumentId || normalizeInFlightRef.current) return;
 
     setExtractingDocumentId(documentId);
 
@@ -262,18 +336,42 @@ export default function DocumentsPage() {
         ...current,
         [documentId]: result,
       }));
+      setNormalizationResults((current) => {
+        const next = { ...current };
+        delete next[documentId];
+        return next;
+      });
+      setNormalizationErrors((current) => {
+        const next = { ...current };
+        delete next[documentId];
+        return next;
+      });
       const nextStatus: DocumentProcessingStatus =
         result.extraction_status === "completed" ||
         result.extraction_status === "partial"
           ? "completed"
           : "failed";
+      const refreshedDocument = await getDocument(documentId).catch(() => null);
+      const updatedDocument =
+        refreshedDocument ??
+        (existingDocument
+          ? { ...existingDocument, processing_status: nextStatus }
+          : null);
       setDocuments((current) =>
         current.map((doc) =>
           doc.id === documentId
-            ? { ...doc, processing_status: nextStatus }
+            ? (refreshedDocument ?? { ...doc, processing_status: nextStatus })
             : doc,
         ),
       );
+      if (updatedDocument) {
+        void hydrateDocumentStates([updatedDocument]);
+      } else {
+        setPersistedNormalizedByDoc((current) => ({
+          ...current,
+          [documentId]: false,
+        }));
+      }
     } catch (error) {
       const message =
         error instanceof ApiError
@@ -288,6 +386,60 @@ export default function DocumentsPage() {
       }));
     } finally {
       setExtractingDocumentId(null);
+    }
+  }
+
+  async function handleNormalize(documentId: string) {
+    if (
+      normalizeInFlightRef.current ||
+      normalizingDocumentId !== null ||
+      extractingDocumentId !== null
+    ) {
+      return;
+    }
+
+    normalizeInFlightRef.current = true;
+    setNormalizingDocumentId(documentId);
+    setNormalizationErrors((current) => {
+      const next = { ...current };
+      delete next[documentId];
+      return next;
+    });
+
+    try {
+      const result = await normalizeDocument(documentId);
+      setNormalizationResults((current) => ({
+        ...current,
+        [documentId]: result,
+      }));
+      const refreshedDocument = await getDocument(documentId).catch(() => null);
+      if (refreshedDocument) {
+        setDocuments((current) =>
+          current.map((doc) =>
+            doc.id === documentId ? refreshedDocument : doc,
+          ),
+        );
+        void hydrateDocumentStates([refreshedDocument]);
+      } else if (result.created_count > 0 || result.existing_count > 0) {
+        setPersistedNormalizedByDoc((current) => ({
+          ...current,
+          [documentId]: true,
+        }));
+      }
+    } catch (error) {
+      const message =
+        error instanceof ApiError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : "Normalization failed. Please try again.";
+      setNormalizationErrors((current) => ({
+        ...current,
+        [documentId]: message,
+      }));
+    } finally {
+      normalizeInFlightRef.current = false;
+      setNormalizingDocumentId(null);
     }
   }
 
@@ -599,7 +751,9 @@ export default function DocumentsPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {documents.map((document) => (
+                      {documents.map((document) => {
+                        const latestExtraction = extractionResults[document.id];
+                        return (
                         <tr
                           className="border-t border-border/60"
                           key={document.id}
@@ -663,7 +817,10 @@ export default function DocumentsPage() {
                           <td className="px-4 py-4">
                             <div className="flex flex-col items-start gap-2">
                               <Button
-                                disabled={extractingDocumentId !== null}
+                                disabled={
+                                  extractingDocumentId !== null ||
+                                  normalizingDocumentId !== null
+                                }
                                 onClick={() => void handleExtract(document.id)}
                                 size="sm"
                                 variant="outline"
@@ -689,6 +846,31 @@ export default function DocumentsPage() {
                                       ? "Re-extract"
                                       : "Extract text"}
                               </Button>
+
+                              <DocumentNormalizeAction
+                                document={document}
+                                isBusy={
+                                  extractingDocumentId !== null ||
+                                  normalizingDocumentId !== null
+                                }
+                                isCheckingExtraction={Boolean(
+                                  hydratingDocumentIds[document.id],
+                                )}
+                                isNormalizing={
+                                  normalizingDocumentId === document.id
+                                }
+                                isPersistedNormalized={Boolean(
+                                  persistedNormalizedByDoc[document.id],
+                                )}
+                                latestExtraction={latestExtraction}
+                                normalizationError={
+                                  normalizationErrors[document.id]
+                                }
+                                normalizationResult={
+                                  normalizationResults[document.id]
+                                }
+                                onNormalize={(id) => void handleNormalize(id)}
+                              />
 
                               {extractionResults[document.id]?.extraction_status ===
                                 "completed" ||
@@ -725,7 +907,8 @@ export default function DocumentsPage() {
                             {document.id.slice(0, 8)}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

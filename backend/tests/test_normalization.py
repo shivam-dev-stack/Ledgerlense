@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import create_engine, event, func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -24,6 +24,7 @@ from app.models import (
 from app.services.csv_extraction import parse_bank_statement_csv
 from app.services.normalization import (
     InvalidNormalizationTransitionError,
+    NormalizationPersistenceError,
     normalize_document,
     normalize_currency,
     normalize_invoice_number,
@@ -42,9 +43,14 @@ def db() -> Iterator[Session]:
 
     @event.listens_for(engine, "connect")
     def enable_foreign_keys(connection, _) -> None:
+        connection.isolation_level = None
         cursor = connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
+
+    @event.listens_for(engine, "begin")
+    def do_begin(connection) -> None:
+        connection.exec_driver_sql("BEGIN")
 
     Base.metadata.create_all(engine)
     with Session(engine, expire_on_commit=False) as session:
@@ -507,3 +513,25 @@ def test_normalization_rejects_document_outside_completed_state(db: Session) -> 
         normalize_document(
             db, document_id=failed_document.id, settings=_settings()
         )
+
+
+def test_normalization_rolls_back_vendor_invoice_and_items_on_failure(
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _document(db)
+    _extraction(db, document)
+    db.commit()
+
+    def failing_commit() -> None:
+        raise SQLAlchemyError("simulated commit failure")
+
+    monkeypatch.setattr(db, "commit", failing_commit)
+
+    with pytest.raises(NormalizationPersistenceError):
+        normalize_document(db, document_id=document.id, settings=_settings())
+
+    monkeypatch.undo()
+    assert db.scalar(select(func.count()).select_from(Vendor)) == 0
+    assert db.scalar(select(func.count()).select_from(Invoice)) == 0
+    assert db.scalar(select(func.count()).select_from(InvoiceItem)) == 0

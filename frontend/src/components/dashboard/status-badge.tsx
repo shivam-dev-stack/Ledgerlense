@@ -18,6 +18,11 @@ const statusStyles: Record<string, string> = {
   "Awaiting AI": "border-amber-200 bg-amber-50 text-amber-800",
   "OCR required": "border-amber-200 bg-amber-50 text-amber-800",
   "Extraction failed": "border-rose-200 bg-rose-50 text-rose-700",
+  Normalized: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  "Already normalized": "border-sky-200 bg-sky-50 text-sky-800",
+  Skipped: "border-amber-200 bg-amber-50 text-amber-800",
+  Debit: "border-amber-200 bg-amber-50 text-amber-800",
+  Credit: "border-emerald-200 bg-emerald-50 text-emerald-800",
   "Completed with evidence": "border-emerald-200 bg-emerald-50 text-emerald-800",
   "Completed with insufficient evidence":
     "border-amber-200 bg-amber-50 text-amber-800",

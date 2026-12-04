@@ -24,6 +24,7 @@ def list_invoices(
     vendor_id: UUID | None = None,
     invoice_number: str | None = None,
     currency: str | None = None,
+    source_document_id: UUID | None = None,
 ) -> tuple[list[Invoice], int]:
     filters = []
     try:
@@ -35,6 +36,8 @@ def list_invoices(
             )
         if currency is not None:
             filters.append(Invoice.currency == normalize_currency(currency))
+        if source_document_id is not None:
+            filters.append(Invoice.source_document_id == source_document_id)
         total = db.scalar(
             select(func.count()).select_from(Invoice).where(*filters)
         )

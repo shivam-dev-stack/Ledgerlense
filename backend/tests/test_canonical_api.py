@@ -7,7 +7,8 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -15,7 +16,7 @@ from app.core.config import Settings, get_settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
-from app.models import Document, DocumentExtraction
+from app.models import Document, DocumentExtraction, Invoice, InvoiceItem, Vendor
 
 
 @pytest.fixture
@@ -25,6 +26,15 @@ def api_database(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+
+    @event.listens_for(engine, "connect")
+    def disable_pysqlite_implicit_transactions(connection, _) -> None:
+        connection.isolation_level = None
+
+    @event.listens_for(engine, "begin")
+    def do_begin(connection) -> None:
+        connection.exec_driver_sql("BEGIN")
+
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
 
@@ -231,3 +241,171 @@ async def test_canonical_api_rejects_invalid_filters_and_extraction_status() -> 
     assert bad_currency.status_code == 422
     assert bad_dates.status_code == 422
     assert missing_document.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_invoice_normalization_api_handles_line_items_duplicates_and_source_filter(
+    api_database: sessionmaker[Session],
+) -> None:
+    document = _insert_extraction(
+        api_database,
+        document_type="invoice_pdf",
+        raw={
+            "validated_extraction": {
+                "invoice_number": "INV-900",
+                "vendor_name": "Northline Tools Pvt Ltd",
+                "invoice_date": "2026-03-15",
+                "due_date": "2026-04-15",
+                "currency": "INR",
+                "subtotal": "12500.50",
+                "tax_amount": "2250.09",
+                "total_amount": "14750.59",
+                "line_items": [
+                    {
+                        "description": "Precision caliper",
+                        "quantity": "2.5000",
+                        "unit_price": "5000.20",
+                        "tax_amount": "2250.09",
+                        "line_total": "14750.59",
+                    }
+                ],
+                "field_evidence": [],
+            }
+        },
+    )
+
+    async with _api_client() as client:
+        first = await client.post(f"/api/v1/documents/{document.id}/normalize")
+        second = await client.post(f"/api/v1/documents/{document.id}/normalize")
+        filtered = await client.get(
+            f"/api/v1/invoices?source_document_id={document.id}"
+        )
+
+    assert first.status_code == 200
+    assert first.json()["created_count"] == 1
+    assert first.json()["extraction_version"] == 1
+    assert first.json()["results"][0]["status"] == "created"
+    invoice_id = first.json()["results"][0]["canonical_record_id"]
+
+    assert second.status_code == 200
+    assert second.json()["created_count"] == 0
+    assert second.json()["existing_count"] == 1
+    assert second.json()["results"][0]["status"] == "already_normalized"
+    assert second.json()["results"][0]["canonical_record_id"] == invoice_id
+
+    assert filtered.status_code == 200
+    assert filtered.json()["total"] == 1
+    item = filtered.json()["items"][0]
+    assert item["id"] == invoice_id
+    assert item["source_document_id"] == str(document.id)
+    assert item["total_amount"] == "14750.59"
+    assert item["items"][0]["quantity"] == "2.5000"
+    assert item["items"][0]["unit_price"] == "5000.20"
+
+
+@pytest.mark.anyio
+async def test_invoice_normalization_api_skips_invalid_data_and_rejects_unextracted_documents(
+    api_database: sessionmaker[Session],
+) -> None:
+    unextracted_id = uuid4()
+    with api_database() as db:
+        db.add(
+            Document(
+                id=unextracted_id,
+                original_filename="unextracted.pdf",
+                storage_key=unextracted_id.hex,
+                document_type="invoice_pdf",
+                file_size=20,
+                mime_type="application/pdf",
+                sha256_hash=hashlib.sha256(unextracted_id.bytes).hexdigest(),
+                processing_status="uploaded",
+            )
+        )
+        db.commit()
+
+    invalid_doc = _insert_extraction(
+        api_database,
+        document_type="invoice_pdf",
+        raw={
+            "validated_extraction": {
+                "invoice_number": None,
+                "vendor_name": "Missing Number Co",
+                "invoice_date": "2026-03-15",
+                "due_date": None,
+                "currency": "INR",
+                "subtotal": "100.00",
+                "tax_amount": "18.00",
+                "total_amount": "118.00",
+                "line_items": [],
+                "field_evidence": [],
+            }
+        },
+    )
+
+    async with _api_client() as client:
+        unextracted_resp = await client.post(
+            f"/api/v1/documents/{unextracted_id}/normalize"
+        )
+        invalid_resp = await client.post(
+            f"/api/v1/documents/{invalid_doc.id}/normalize"
+        )
+        invoices_resp = await client.get(
+            f"/api/v1/invoices?source_document_id={invalid_doc.id}"
+        )
+
+    assert unextracted_resp.status_code == 409
+    assert invalid_resp.status_code == 200
+    assert invalid_resp.json()["created_count"] == 0
+    assert invalid_resp.json()["skipped_count"] == 1
+    assert invalid_resp.json()["results"][0]["status"] == "skipped"
+    assert invalid_resp.json()["results"][0]["errors"]
+    assert invoices_resp.json()["total"] == 0
+
+
+@pytest.mark.anyio
+async def test_invoice_normalization_api_rolls_back_on_persistence_failure(
+    api_database: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _insert_extraction(
+        api_database,
+        document_type="invoice_pdf",
+        raw={
+            "validated_extraction": {
+                "invoice_number": "INV-ROLLBACK",
+                "vendor_name": "Rollback Vendor Ltd",
+                "invoice_date": "2026-03-15",
+                "due_date": None,
+                "currency": "INR",
+                "subtotal": "50.00",
+                "tax_amount": "5.00",
+                "total_amount": "55.00",
+                "line_items": [
+                    {
+                        "description": "Item",
+                        "quantity": "1",
+                        "unit_price": "50.00",
+                        "tax_amount": "5.00",
+                        "line_total": "55.00",
+                    }
+                ],
+                "field_evidence": [],
+            }
+        },
+    )
+
+    from app.services import normalization as normalization_service
+
+    def failing_item(*_args: object, **_kwargs: object) -> object:
+        raise SQLAlchemyError("simulated item creation failure")
+
+    monkeypatch.setattr(normalization_service, "InvoiceItem", failing_item)
+
+    async with _api_client() as client:
+        response = await client.post(f"/api/v1/documents/{document.id}/normalize")
+
+    assert response.status_code == 503
+    with api_database() as db:
+        assert db.scalar(select(func.count()).select_from(Vendor)) == 0
+        assert db.scalar(select(func.count()).select_from(Invoice)) == 0
+        assert db.scalar(select(func.count()).select_from(InvoiceItem)) == 0

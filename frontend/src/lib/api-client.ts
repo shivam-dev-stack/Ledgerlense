@@ -485,6 +485,25 @@ export interface DocumentExtractionMetadata {
   created_at: string;
 }
 
+export interface NormalizationRowResult {
+  source_row_number: number | null;
+  canonical_record_id: string | null;
+  status: "created" | "already_normalized" | "skipped";
+  errors: string[];
+  duplicate_invoice_ids: string[];
+}
+
+export interface DocumentNormalizationResult {
+  document_id: string;
+  extraction_id: string;
+  extraction_version: number;
+  document_type: DocumentType;
+  created_count: number;
+  existing_count: number;
+  skipped_count: number;
+  results: NormalizationRowResult[];
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -781,6 +800,43 @@ export function getDocumentExtractions(
   return apiClient.get(
     `documents/${encodeURIComponent(documentId)}/extractions`,
   );
+}
+
+export function normalizeDocument(
+  documentId: string,
+): Promise<DocumentNormalizationResult> {
+  return apiClient.postEmpty(
+    `documents/${encodeURIComponent(documentId)}/normalize`,
+  );
+}
+
+export function getInvoicesByDocument(
+  documentId: string,
+): Promise<PaginatedResponse<Invoice>> {
+  const query = new URLSearchParams({
+    source_document_id: documentId,
+    limit: "20",
+    offset: "0",
+  });
+  return apiClient.get(`invoices?${query.toString()}`);
+}
+
+export function getTransactionsByDocument(
+  documentId: string,
+  {
+    limit = 20,
+    offset = 0,
+  }: {
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<PaginatedResponse<BankTransaction>> {
+  const query = new URLSearchParams({
+    source_document_id: documentId,
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiClient.get(`transactions?${query.toString()}`);
 }
 
 export function getReconciliationRuns({
