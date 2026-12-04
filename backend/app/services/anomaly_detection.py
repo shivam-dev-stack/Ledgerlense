@@ -32,8 +32,25 @@ from app.services.normalization import normalize_invoice_number
 logger = logging.getLogger(__name__)
 RULE_SET_VERSION = "deterministic-v1"
 RULE_VERSION = "1.0"
-REVERSAL_TERMS = re.compile(r"\b(refund|reversal|reversed|chargeback)\b", re.I)
+REVERSAL_TERMS = re.compile(
+    r"(?<![A-Z0-9])("
+    r"REFUND(?:S|ED|ING)?|"
+    r"REVERSAL(?:S)?|"
+    r"REVERSED|"
+    r"CHARGEBACK(?:S)?|"
+    r"CREDIT[\s_-]+(?:NOTE|MEMO)|"
+    r"RETURNED[\s_-]+PAYMENT|"
+    r"PAYMENT[\s_-]+RETURN|"
+    r"REV[-_]\d+"
+    r")(?![A-Z0-9])",
+    re.IGNORECASE,
+)
 SUPPLIER_TERMS = re.compile(r"\b(supplier|vendor|invoice|payment to)\b", re.I)
+REVERSAL_WINDOW_DAYS = 30
+_GENERIC_REFERENCE_PREFIXES = {"TXN", "RCPT", "REV", "REFUND", "CHBK", "UTILITY"}
+_REFERENCE_TOKEN_PATTERN = re.compile(
+    r"(?<![A-Z0-9])([A-Z]{2,}(?:-[A-Z0-9]+)+)(?![A-Z0-9])"
+)
 
 EvidenceType = Literal[
     "vendor",
@@ -214,7 +231,10 @@ def _load_context(db: Session) -> DetectionContext:
 
 
 def _normal_reference(value: str | None) -> str:
-    return normalize_invoice_number(value or "")
+    cleaned = re.sub(r"\s+", " ", value or "").strip()
+    if not cleaned:
+        return ""
+    return normalize_invoice_number(cleaned)
 
 
 def _reference_matches(transaction: BankTransaction, invoice: Invoice) -> bool:
@@ -230,8 +250,17 @@ def _reference_matches(transaction: BankTransaction, invoice: Invoice) -> bool:
     return False
 
 
+def _transaction_text(transaction: BankTransaction) -> str:
+    return " ".join(
+        part
+        for part in (transaction.reference_number, transaction.description)
+        if part
+    )
+
+
 def _has_reversal_language(transaction: BankTransaction) -> bool:
-    return bool(REVERSAL_TERMS.search(transaction.description or ""))
+    text = _transaction_text(transaction)
+    return bool(text and REVERSAL_TERMS.search(text))
 
 
 def _sum_amounts(allocations: list[PaymentAllocation]) -> Decimal:
@@ -557,6 +586,11 @@ def _detect_duplicate_payments(context: DetectionContext) -> list[DetectionResul
         referenced.sort(
             key=lambda item: (item.transaction_date, item.source_row_number, str(item.id))
         )
+        allocated_to_invoice = _sum_currency(
+            context.allocations_by_invoice.get(invoice.id, []),
+            invoice.currency,
+        )
+        unflagged_unallocated = Decimal("0.00")
         for index, transaction in enumerate(referenced):
             current_allocated = _sum_amounts(
                 [
@@ -568,6 +602,12 @@ def _detect_duplicate_payments(context: DetectionContext) -> list[DetectionResul
                 ]
             )
             if current_allocated > 0:
+                continue
+            effective_remaining = (
+                invoice.total_amount - allocated_to_invoice - unflagged_unallocated
+            )
+            if transaction.amount <= effective_remaining:
+                unflagged_unallocated += transaction.amount
                 continue
             prior = next(
                 (
@@ -590,6 +630,7 @@ def _detect_duplicate_payments(context: DetectionContext) -> list[DetectionResul
                 None,
             )
             if prior is None:
+                unflagged_unallocated += transaction.amount
                 continue
             candidate_refs = _candidate_evidence(
                 context, invoice.id, transaction.id
@@ -658,6 +699,11 @@ def _detect_duplicate_payments(context: DetectionContext) -> list[DetectionResul
                         "candidate_transaction_id": str(transaction.id),
                         "expected_amount": str(prior.amount),
                         "observed_amount": str(transaction.amount),
+                        "invoice_total_amount": str(invoice.total_amount),
+                        "invoice_allocated_amount": str(allocated_to_invoice),
+                        "remaining_invoice_balance": str(
+                            max(Decimal("0.00"), effective_remaining)
+                        ),
                         "currency": transaction.currency,
                         "limitations": [
                             "Repeated references and amounts are candidates for review, not proof of duplicate payment."
@@ -1062,6 +1108,105 @@ def _detect_overpayments(
     return results
 
 
+def _extract_invoice_codes(transaction: BankTransaction) -> set[str]:
+    text = _transaction_text(transaction).upper()
+    if not text:
+        return set()
+    return {
+        token
+        for token in _REFERENCE_TOKEN_PATTERN.findall(text)
+        if token.split("-", 1)[0] not in _GENERIC_REFERENCE_PREFIXES
+        and REVERSAL_TERMS.fullmatch(token) is None
+    }
+
+
+def _matching_prior_debits_for_reversal(
+    context: DetectionContext,
+    transaction: BankTransaction,
+) -> list[BankTransaction]:
+    prior_debits = [
+        debit
+        for debit in context.transactions
+        if debit.id != transaction.id
+        and debit.direction == "debit"
+        and not _has_reversal_language(debit)
+        and debit.currency == transaction.currency
+        and debit.amount == transaction.amount
+        and (
+            debit.transaction_date,
+            debit.source_row_number,
+            str(debit.id),
+        )
+        < (
+            transaction.transaction_date,
+            transaction.source_row_number,
+            str(transaction.id),
+        )
+    ]
+    if not prior_debits:
+        return []
+
+    tx_norm_ref = _normal_reference(transaction.reference_number)
+    if tx_norm_ref:
+        exact_ref_matches = [
+            debit
+            for debit in prior_debits
+            if _normal_reference(debit.reference_number) == tx_norm_ref
+        ]
+        if exact_ref_matches:
+            return exact_ref_matches
+
+    tx_invoice_ids = {
+        invoice.id
+        for invoice in context.invoices
+        if _reference_matches(transaction, invoice)
+    }
+    tx_codes = _extract_invoice_codes(transaction)
+    tx_desc_upper = (transaction.description or "").upper()
+
+    shared_ref_matches: list[BankTransaction] = []
+    for debit in prior_debits:
+        debit_norm_ref = _normal_reference(debit.reference_number)
+        if (
+            debit_norm_ref
+            and tx_desc_upper
+            and re.search(
+                rf"(?<![A-Z0-9]){re.escape(debit_norm_ref)}(?![A-Z0-9])",
+                tx_desc_upper,
+            )
+        ):
+            shared_ref_matches.append(debit)
+            continue
+        if tx_invoice_ids and any(
+            _reference_matches(debit, invoice)
+            for invoice in context.invoices
+            if invoice.id in tx_invoice_ids
+        ):
+            shared_ref_matches.append(debit)
+            continue
+        if tx_codes and (tx_codes & _extract_invoice_codes(debit)):
+            shared_ref_matches.append(debit)
+    if shared_ref_matches:
+        return shared_ref_matches
+
+    if (
+        transaction.direction == "credit"
+        and not tx_invoice_ids
+        and not tx_codes
+    ):
+        window_matches = [
+            debit
+            for debit in prior_debits
+            if 0
+            <= (transaction.transaction_date - debit.transaction_date).days
+            <= REVERSAL_WINDOW_DAYS
+        ]
+        if len(window_matches) == 1:
+            return window_matches
+
+    return []
+
+
 def _detect_unexplained_refunds_or_reversals(
     context: DetectionContext,
 ) -> list[DetectionResult]:
@@ -1069,18 +1214,7 @@ def _detect_unexplained_refunds_or_reversals(
     for transaction in context.transactions:
         if not _has_reversal_language(transaction):
             continue
-        matching_debits = [
-            debit
-            for debit in context.transactions
-            if debit.id != transaction.id
-            and debit.direction == "debit"
-            and debit.currency == transaction.currency
-            and debit.amount == transaction.amount
-            and debit.transaction_date < transaction.transaction_date
-            and _normal_reference(debit.reference_number)
-            == _normal_reference(transaction.reference_number)
-            and _normal_reference(transaction.reference_number)
-        ]
+        matching_debits = _matching_prior_debits_for_reversal(context, transaction)
         if matching_debits:
             continue
         candidates = [
@@ -1102,7 +1236,9 @@ def _detect_unexplained_refunds_or_reversals(
                     "refund/reversal language"
                 ),
                 source_field="description/reference_number/amount",
-                observed_value=transaction.description or "",
+                observed_value=(
+                    transaction.description or transaction.reference_number or ""
+                ),
             ),
             *_document_evidence(context, transaction=transaction),
         ]

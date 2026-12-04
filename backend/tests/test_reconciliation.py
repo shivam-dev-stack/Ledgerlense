@@ -26,15 +26,17 @@ from app.models import (
     DocumentExtraction,
     Invoice,
     PaymentAllocation,
+    ReconciliationCandidate,
     Vendor,
 )
-from app.schemas.reconciliation import AllocationCreate
+from app.schemas.reconciliation import AllocationCreate, CandidateReviewRequest
 from app.services.reconciliation import (
     ReconciliationConflictError,
     create_manual_allocation,
     get_invoice_payments,
     get_transaction_allocation_status,
     list_reconciliation_candidates,
+    review_candidate,
     run_reconciliation,
 )
 
@@ -739,3 +741,515 @@ def test_concurrent_allocations_serialize_and_cannot_overpay(
         assert allocated == Decimal("75.00")
     finally:
         engine.dispose()
+
+
+def test_autoflush_false_summary_consistency_and_credit_classification(
+    tmp_path: Path,
+) -> None:
+    engine = create_engine(
+        f"sqlite+pysqlite:///{tmp_path / 'autoflush_false.sqlite'}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        invoice_ids, transaction_ids = _seed_records(
+            factory,
+            invoices=[
+                {
+                    "key": "jvg",
+                    "number": "JVG-2026-0005",
+                    "amount": "15219.03",
+                    "date": date(2026, 5, 3),
+                    "vendor": "Juniper Vale Facility Goods",
+                }
+            ],
+            transactions=[
+                {
+                    "key": "unmatched_debit_before",
+                    "reference": "TXN-0001",
+                    "description": "UTILITY AUTOPAY DEMO-0001",
+                    "amount": "450.00",
+                    "direction": "debit",
+                    "date": date(2026, 5, 1),
+                },
+                {
+                    "key": "receipt_credit",
+                    "reference": "RCPT-0083",
+                    "description": "CUSTOMER RECEIPT DEMO-0083",
+                    "amount": "694.44",
+                    "direction": "credit",
+                    "date": date(2026, 5, 2),
+                },
+                {
+                    "key": "ref_prefix_credit",
+                    "reference": "REF-502",
+                    "description": "CUSTOMER DEPOSIT REF-502",
+                    "amount": "250.00",
+                    "direction": "credit",
+                    "date": date(2026, 5, 4),
+                },
+                {
+                    "key": "matched_jvg",
+                    "reference": "TXN-0067",
+                    "description": "NEFT PAYMENT TO Juniper Vale Facility Goods FOR JVG-2026-0005",
+                    "amount": "15219.03",
+                    "direction": "debit",
+                    "date": date(2026, 5, 11),
+                },
+                {
+                    "key": "credit_refund_desc",
+                    "reference": "TXN-0100",
+                    "description": "BANK REVERSAL OF PRIOR PAYMENT",
+                    "amount": "800.00",
+                    "direction": "credit",
+                    "date": date(2026, 5, 12),
+                },
+                {
+                    "key": "credit_refund_ref",
+                    "reference": "REV-0042",
+                    "description": "INCOMING BANK ADJUSTMENT",
+                    "amount": "120.00",
+                    "direction": "credit",
+                    "date": date(2026, 5, 13),
+                },
+                {
+                    "key": "debit_reversal",
+                    "reference": "TXN-0101",
+                    "description": "REVERSAL OF PRIOR CHARGE",
+                    "amount": "300.00",
+                    "direction": "debit",
+                    "date": date(2026, 5, 14),
+                },
+                {
+                    "key": "unmatched_debit_after",
+                    "reference": "TXN-0102",
+                    "description": "UTILITY AUTOPAY DEMO-0057",
+                    "amount": "199.99",
+                    "direction": "debit",
+                    "date": date(2026, 5, 15),
+                },
+            ],
+        )
+
+        with factory() as db:
+            run = run_reconciliation(db)
+
+        with factory() as db:
+            persisted_candidates = list(
+                db.scalars(
+                    select(ReconciliationCandidate).where(
+                        ReconciliationCandidate.reconciliation_run_id == run.id
+                    )
+                ).all()
+            )
+            persisted_allocations = list(
+                db.scalars(
+                    select(PaymentAllocation).where(
+                        PaymentAllocation.reconciliation_run_id == run.id
+                    )
+                ).all()
+            )
+            matched_tx_status = get_transaction_allocation_status(
+                db, transaction_ids["matched_jvg"]
+            )
+            receipt_status = get_transaction_allocation_status(
+                db, transaction_ids["receipt_credit"]
+            )
+
+        candidates_by_tx = {
+            item.bank_transaction_id: item for item in persisted_candidates
+        }
+
+        # Ordinary incoming customer credits do not generate refund review candidates.
+        assert transaction_ids["receipt_credit"] not in candidates_by_tx
+        assert transaction_ids["ref_prefix_credit"] not in candidates_by_tx
+        assert receipt_status is not None
+        assert receipt_status["allocation_status"] == "unallocated"
+
+        # Genuine refunds/reversals from description or reference are still flagged.
+        for key in ("credit_refund_desc", "credit_refund_ref", "debit_reversal"):
+            cand = candidates_by_tx[transaction_ids[key]]
+            assert cand.invoice_id is None
+            assert cand.matching_rule == "refund_or_reversal"
+            assert cand.status == "pending"
+
+        # Exact invoice reference automatically allocates and clears pending status.
+        matched_cand = candidates_by_tx[transaction_ids["matched_jvg"]]
+        assert matched_cand.invoice_id == invoice_ids["jvg"]
+        assert matched_cand.status == "allocated"
+        assert len(persisted_allocations) == 1
+        assert persisted_allocations[0].allocation_type == "automatic"
+        assert persisted_allocations[0].allocated_amount == Decimal("15219.03")
+        assert matched_tx_status is not None
+        assert matched_tx_status["allocation_status"] == "fully_allocated"
+
+        # Unmatched debits both before and after the match are persisted & counted.
+        assert candidates_by_tx[transaction_ids["unmatched_debit_before"]].matching_rule == "unmatched"
+        assert candidates_by_tx[transaction_ids["unmatched_debit_after"]].matching_rule == "unmatched"
+
+        # Summary counts match persisted database state even under autoflush=False.
+        assert len(persisted_candidates) == 6
+        assert run.summary == {
+            "candidate_count": 6,
+            "automatic_allocation_count": 1,
+            "fully_allocated_transactions": 1,
+            "partially_allocated_transactions": 0,
+            "requires_review_transactions": 5,
+            "unallocated_transactions": 2,
+        }
+    finally:
+        engine.dispose()
+
+
+def test_credit_referencing_invoice_without_refund_wording_never_allocates(
+    api_database: sessionmaker[Session],
+) -> None:
+    invoice_ids, transaction_ids = _seed_records(
+        api_database,
+        invoices=[{"key": "inv", "number": "INV-900", "amount": "120.00"}],
+        transactions=[
+            {
+                "key": "credit_with_ref",
+                "reference": "INV-900",
+                "description": "CUSTOMER SETTLEMENT INV-900",
+                "amount": "120.00",
+                "direction": "credit",
+            }
+        ],
+    )
+    with api_database() as db:
+        run = run_reconciliation(db)
+        candidates, total = list_reconciliation_candidates(
+            db, limit=20, offset=0, run_id=run.id
+        )
+        allocations = db.scalars(select(PaymentAllocation)).all()
+
+    assert total == 1
+    assert allocations == []
+    assert candidates[0].invoice_id == invoice_ids["inv"]
+    assert candidates[0].bank_transaction_id == transaction_ids["credit_with_ref"]
+    assert candidates[0].proposed_amount is None
+    assert candidates[0].status == "pending"
+    assert any("Only debit transactions" in w for w in candidates[0].ambiguity_warnings)
+    assert run.summary == {
+        "candidate_count": 1,
+        "automatic_allocation_count": 0,
+        "fully_allocated_transactions": 0,
+        "partially_allocated_transactions": 0,
+        "requires_review_transactions": 1,
+        "unallocated_transactions": 0,
+    }
+
+
+def test_previous_run_pending_candidates_do_not_inflate_current_summary_and_preserve_history(
+    tmp_path: Path,
+) -> None:
+    engine = create_engine(
+        f"sqlite+pysqlite:///{tmp_path / 'multi_run_summary.sqlite'}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        invoice_ids, transaction_ids = _seed_records(
+            factory,
+            invoices=[
+                {
+                    "key": "inv1",
+                    "number": "INV-100",
+                    "amount": "100.00",
+                    "date": date(2026, 5, 1),
+                    "vendor": "Juniper Vale Facility Goods",
+                }
+            ],
+            transactions=[
+                {
+                    "key": "tx_paid",
+                    "reference": "TXN-1",
+                    "description": "PAYMENT FOR INV-100",
+                    "amount": "100.00",
+                    "direction": "debit",
+                    "date": date(2026, 5, 2),
+                },
+                {
+                    "key": "tx_later_matched",
+                    "reference": "TXN-2",
+                    "description": "PAYMENT FOR INV-200",
+                    "amount": "200.00",
+                    "direction": "debit",
+                    "date": date(2026, 5, 3),
+                },
+                {
+                    "key": "tx_receipt",
+                    "reference": "RCPT-1",
+                    "description": "CUSTOMER RECEIPT DEMO-1",
+                    "amount": "50.00",
+                    "direction": "credit",
+                    "date": date(2026, 5, 4),
+                },
+            ],
+        )
+
+        with factory() as db:
+            run1 = run_reconciliation(db)
+            # Simulate a legacy pending candidate from run1 on an ordinary credit receipt
+            # plus confirm tx_later_matched left a pending unmatched candidate in run1.
+            legacy_credit_cand = ReconciliationCandidate(
+                reconciliation_run_id=run1.id,
+                candidate_key=f"{transaction_ids['tx_receipt']}:unmatched",
+                invoice_id=None,
+                bank_transaction_id=transaction_ids["tx_receipt"],
+                proposed_amount=None,
+                currency="INR",
+                matching_reasons=["refund_or_reversal"],
+                matching_rule="refund_or_reversal",
+                matching_score=0,
+                ambiguity_warnings=["Legacy pre-fix credit candidate"],
+                status="pending",
+            )
+            db.add(legacy_credit_cand)
+            db.commit()
+
+        # Later, INV-200 is normalized into the canonical catalog and run2 executes.
+        with factory() as db:
+            vendor = db.scalar(select(Vendor))
+            assert vendor is not None
+            doc_id = uuid4()
+            ext_id = uuid4()
+            db.add(
+                Document(
+                    id=doc_id,
+                    original_filename="inv2.pdf",
+                    storage_key=doc_id.hex,
+                    document_type="invoice_pdf",
+                    file_size=20,
+                    mime_type="application/pdf",
+                    sha256_hash=hashlib.sha256(doc_id.bytes).hexdigest(),
+                    processing_status="completed",
+                )
+            )
+            db.add(
+                DocumentExtraction(
+                    id=ext_id,
+                    document_id=doc_id,
+                    extraction_version=1,
+                    extraction_status="completed",
+                    raw_extraction={},
+                    validation_errors=[],
+                    extracted_at=datetime.now(UTC),
+                )
+            )
+            db.flush()
+            inv2_id = uuid4()
+            db.add(
+                Invoice(
+                    id=inv2_id,
+                    vendor_id=vendor.id,
+                    invoice_number="INV-200",
+                    invoice_date=date(2026, 5, 1),
+                    due_date=None,
+                    currency="INR",
+                    total_amount=Decimal("200.00"),
+                    source_document_id=doc_id,
+                    extraction_id=ext_id,
+                )
+            )
+            db.commit()
+
+        with factory() as db:
+            run2 = run_reconciliation(db)
+
+        with factory() as db:
+            run1_candidates = list(
+                db.scalars(
+                    select(ReconciliationCandidate).where(
+                        ReconciliationCandidate.reconciliation_run_id == run1.id
+                    )
+                ).all()
+            )
+            run2_candidates = list(
+                db.scalars(
+                    select(ReconciliationCandidate).where(
+                        ReconciliationCandidate.reconciliation_run_id == run2.id
+                    )
+                ).all()
+            )
+            all_allocations = list(db.scalars(select(PaymentAllocation)).all())
+            paid_status = get_transaction_allocation_status(
+                db, transaction_ids["tx_paid"]
+            )
+            later_matched_status = get_transaction_allocation_status(
+                db, transaction_ids["tx_later_matched"]
+            )
+            receipt_status = get_transaction_allocation_status(
+                db, transaction_ids["tx_receipt"]
+            )
+
+        # Historical candidates and allocations from run1 are preserved untouched.
+        assert len(run1_candidates) == 3
+        assert any(
+            c.bank_transaction_id == transaction_ids["tx_later_matched"]
+            and c.status == "pending"
+            for c in run1_candidates
+        )
+        assert len(all_allocations) == 2
+        assert {a.invoice_id for a in all_allocations} == {invoice_ids["inv1"], inv2_id}
+
+        # Run2 only creates the new allocation candidate and does not inflate requires_review.
+        assert len(run2_candidates) == 1
+        assert run2_candidates[0].invoice_id == inv2_id
+        assert run2_candidates[0].status == "allocated"
+        assert run2.summary == {
+            "candidate_count": 1,
+            "automatic_allocation_count": 1,
+            "fully_allocated_transactions": 2,
+            "partially_allocated_transactions": 0,
+            "requires_review_transactions": 0,
+            "unallocated_transactions": 1,
+        }
+
+        assert paid_status is not None and paid_status["allocation_status"] == "fully_allocated"
+        assert later_matched_status is not None
+        assert later_matched_status["allocation_status"] == "fully_allocated"
+        assert receipt_status is not None
+        assert receipt_status["allocation_status"] == "unallocated"
+    finally:
+        engine.dispose()
+
+
+def test_candidate_listing_prioritizes_allocated_and_matched_scores_across_pages(
+    api_database: sessionmaker[Session],
+) -> None:
+    unmatched_debits = [
+        {
+            "key": f"unmatched_{idx}",
+            "reference": f"TXN-UNM-{idx:03d}",
+            "description": f"UTILITY AUTOPAY DEMO-{idx:03d}",
+            "amount": f"{500 + idx}.00",
+            "date": date(2026, 5, 1),
+        }
+        for idx in range(25)
+    ]
+    invoice_ids, transaction_ids = _seed_records(
+        api_database,
+        invoices=[
+            {
+                "key": "jvg",
+                "number": "JVG-2026-0005",
+                "amount": "15219.03",
+                "date": date(2026, 5, 3),
+                "vendor": "Juniper Vale Facility Goods",
+            },
+            {
+                "key": "pending_high",
+                "number": "AST-2026-0001",
+                "amount": "400.00",
+                "date": date(2026, 5, 2),
+                "vendor": "Asterline Industrial Supply",
+            },
+            {
+                "key": "pending_low",
+                "number": "BLF-2026-0002",
+                "amount": "333.33",
+                "date": date(2026, 5, 2),
+                "vendor": "Bluefern Office Materials",
+            },
+            {
+                "key": "rejected_match",
+                "number": "CPE-2026-0003",
+                "amount": "222.22",
+                "date": date(2026, 5, 2),
+                "vendor": "Cedar Peak Electrical",
+            },
+        ],
+        transactions=[
+            *unmatched_debits,
+            {
+                "key": "tx_amount_only",
+                "reference": "UTR-LOW",
+                "description": "SUPPLIER WIRE",
+                "amount": "333.33",
+                "date": date(2026, 5, 5),
+            },
+            {
+                "key": "tx_rejected_amount",
+                "reference": "UTR-REJ",
+                "description": "PAYMENT TO CEDAR PEAK ELECTRICAL",
+                "amount": "222.22",
+                "date": date(2026, 5, 5),
+            },
+            {
+                "key": "tx_vendor_amount",
+                "reference": "UTR-HIGH",
+                "description": "PAYMENT TO ASTERLINE INDUSTRIAL SUPPLY",
+                "amount": "400.00",
+                "date": date(2026, 5, 5),
+            },
+            {
+                "key": "tx_allocated",
+                "reference": "TXN-0067",
+                "description": "NEFT PAYMENT TO Juniper Vale Facility Goods FOR JVG-2026-0005",
+                "amount": "15219.03",
+                "date": date(2026, 5, 11),
+            },
+        ],
+    )
+
+    with api_database() as db:
+        run = run_reconciliation(db)
+        to_reject = db.scalar(
+            select(ReconciliationCandidate).where(
+                ReconciliationCandidate.reconciliation_run_id == run.id,
+                ReconciliationCandidate.bank_transaction_id
+                == transaction_ids["tx_rejected_amount"],
+            )
+        )
+        assert to_reject is not None
+        candidate_to_reject_id = to_reject.id
+        db.commit()
+
+    with api_database() as db:
+        review_candidate(
+            db,
+            candidate_id=candidate_to_reject_id,
+            request=CandidateReviewRequest(action="reject", notes="Wrong item"),
+        )
+
+    with api_database() as db:
+        page1, total1 = list_reconciliation_candidates(
+            db, limit=10, offset=0, run_id=run.id
+        )
+        page2, total2 = list_reconciliation_candidates(
+            db, limit=10, offset=10, run_id=run.id
+        )
+        page3, total3 = list_reconciliation_candidates(
+            db, limit=10, offset=20, run_id=run.id
+        )
+        all_rows, total_all = list_reconciliation_candidates(
+            db, limit=100, offset=0, run_id=run.id
+        )
+
+    assert total1 == total2 == total3 == total_all == 29
+    assert [row.id for row in [*page1, *page2, *page3]] == [row.id for row in all_rows]
+
+    # Allocated candidate is first on page 1, followed by pending matched scores desc,
+    # then rejected matched candidates, then all unmatched placeholders.
+    assert page1[0].invoice_id == invoice_ids["jvg"]
+    assert page1[0].status == "allocated"
+    assert page1[0].matching_score == 100
+
+    assert page1[1].invoice_id == invoice_ids["pending_high"]
+    assert page1[1].status == "pending"
+    assert page1[1].matching_score > page1[2].matching_score
+
+    assert page1[2].invoice_id == invoice_ids["pending_low"]
+    assert page1[2].status == "pending"
+
+    assert page1[3].invoice_id == invoice_ids["rejected_match"]
+    assert page1[3].status == "rejected"
+
+    assert all(row.invoice_id is None and row.matching_score == 0 for row in page1[4:])
+    assert all(row.invoice_id is None and row.matching_score == 0 for row in page2)
+    assert all(row.invoice_id is None and row.matching_score == 0 for row in page3)
+

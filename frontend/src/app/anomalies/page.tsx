@@ -13,6 +13,10 @@ import {
   RefreshCw,
   ShieldAlert,
 } from "lucide-react";
+import {
+  AnomalyDetectionRunCard,
+  RunAnomalyDetectionButton,
+} from "@/components/anomalies/detection-run-summary";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeading } from "@/components/dashboard/page-heading";
@@ -26,12 +30,15 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import {
+  getAnomalyDetectionRuns,
   getBankTransaction,
   getFinding,
   getFindingEvidence,
   getFindings,
   getInvoice,
+  runAnomalyDetection,
   updateFindingStatus,
+  type AnomalyDetectionRun,
   type Finding,
   type FindingEvidence,
   type FindingSeverity,
@@ -390,34 +397,95 @@ export default function AnomaliesPage() {
   const [reviewTarget, setReviewTarget] = useState<FindingStatus | null>(null);
   const [reviewer, setReviewer] = useState("operator");
   const [reviewNote, setReviewNote] = useState("");
+  const [latestRun, setLatestRun] = useState<AnomalyDetectionRun | null>(null);
+  const [runsLoading, setRunsLoading] = useState(true);
+  const [runsError, setRunsError] = useState<string | null>(null);
+  const [isDetecting, setIsDetecting] = useState(false);
+  const [detectMessage, setDetectMessage] = useState<string | null>(null);
+  const [detectError, setDetectError] = useState<string | null>(null);
+  const detectInFlightRef = useRef(false);
+  const initialRunsLoadedRef = useRef(false);
   const lastListRequestRef = useRef<string | null>(null);
 
   const queryKey = `${findingType}|${severity}|${status}|${page}`;
-  const loadFindings = useCallback(async () => {
-    setIsLoading(true);
-    setListError(null);
+  const loadDetectionRuns = useCallback(async () => {
+    setRunsLoading(true);
+    setRunsError(null);
     try {
-      const response = await getFindings({
-        limit: PAGE_SIZE,
-        offset: page * PAGE_SIZE,
-        ...(findingType ? { findingType } : {}),
-        ...(severity ? { severity } : {}),
-        ...(status ? { status } : {}),
-      });
-      setFindings(response.items);
-      setTotal(response.total);
+      const response = await getAnomalyDetectionRuns({ limit: 5, offset: 0 });
+      setLatestRun(response.items[0] ?? null);
     } catch (error) {
-      setListError(requestError(error));
+      setRunsError(requestError(error));
     } finally {
-      setIsLoading(false);
+      setRunsLoading(false);
     }
-  }, [findingType, page, severity, status]);
+  }, []);
+
+  const loadFindings = useCallback(
+    async (pageOverride?: number) => {
+      const targetPage = pageOverride ?? page;
+      lastListRequestRef.current = `${findingType}|${severity}|${status}|${targetPage}`;
+      setIsLoading(true);
+      setListError(null);
+      try {
+        const response = await getFindings({
+          limit: PAGE_SIZE,
+          offset: targetPage * PAGE_SIZE,
+          ...(findingType ? { findingType } : {}),
+          ...(severity ? { severity } : {}),
+          ...(status ? { status } : {}),
+        });
+        setFindings(response.items);
+        setTotal(response.total);
+      } catch (error) {
+        setListError(requestError(error));
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [findingType, page, severity, status],
+  );
+
+  useEffect(() => {
+    if (initialRunsLoadedRef.current) return;
+    initialRunsLoadedRef.current = true;
+    void loadDetectionRuns();
+  }, [loadDetectionRuns]);
 
   useEffect(() => {
     if (lastListRequestRef.current === queryKey) return;
     lastListRequestRef.current = queryKey;
     void loadFindings();
   }, [loadFindings, queryKey]);
+
+  async function triggerAnomalyDetection() {
+    if (
+      detectInFlightRef.current ||
+      isDetecting ||
+      latestRun?.status === "running"
+    ) {
+      return;
+    }
+    detectInFlightRef.current = true;
+    setIsDetecting(true);
+    setDetectError(null);
+    setDetectMessage(null);
+    try {
+      const run = await runAnomalyDetection();
+      setLatestRun(run);
+      const count = run.summary.finding_count ?? 0;
+      setDetectMessage(
+        `Anomaly detection run ${run.id.slice(0, 8)} finished (${formatStatus(run.status)}): ${count.toLocaleString()} ${count === 1 ? "finding" : "findings"} evaluated.`,
+      );
+      setPage(0);
+      await Promise.all([loadFindings(0), loadDetectionRuns()]);
+    } catch (error) {
+      setDetectError(requestError(error));
+    } finally {
+      detectInFlightRef.current = false;
+      setIsDetecting(false);
+    }
+  }
 
   async function loadFindingDetail(findingId: string) {
     setSelectedFindingId(findingId);
@@ -531,6 +599,7 @@ export default function AnomaliesPage() {
   }
 
   const hasFilters = Boolean(findingType || severity || status);
+  const detectionActive = isDetecting || latestRun?.status === "running";
 
   return (
     <DashboardShell>
@@ -538,24 +607,45 @@ export default function AnomaliesPage() {
         description="Review evidence-backed potential discrepancies. Findings are rule-generated candidates for human review, not confirmed fraud."
         title="Anomalies"
         actions={
-          selectedFindingId ? (
-            <Button
-              onClick={() => {
-                setSelectedFindingId(null);
-                setSelectedFinding(null);
-                setDetailError(null);
-              }}
-              variant="outline"
-            >
-              <ArrowLeft aria-hidden="true" />
-              All findings
-            </Button>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedFindingId ? (
+              <Button
+                onClick={() => {
+                  setSelectedFindingId(null);
+                  setSelectedFinding(null);
+                  setDetailError(null);
+                }}
+                variant="outline"
+              >
+                <ArrowLeft aria-hidden="true" />
+                All findings
+              </Button>
+            ) : null}
+            <RunAnomalyDetectionButton
+              isRunning={detectionActive}
+              onRun={() => void triggerAnomalyDetection()}
+            />
+          </div>
         }
       />
 
       {!selectedFindingId ? (
         <div className="space-y-5">
+          {detectMessage ? (
+            <StatusNotice kind="success">{detectMessage}</StatusNotice>
+          ) : null}
+          {detectError ? (
+            <StatusNotice kind="error">{detectError}</StatusNotice>
+          ) : null}
+
+          <AnomalyDetectionRunCard
+            error={runsError}
+            isLoading={runsLoading}
+            isRunning={detectionActive}
+            latestRun={latestRun}
+            onRetry={() => void loadDetectionRuns()}
+          />
+
           <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-sm text-amber-950">
             <ShieldAlert
               aria-hidden="true"

@@ -274,6 +274,32 @@ export interface FindingStatusUpdate {
   note?: string;
 }
 
+export interface AnomalyDetectionRuleSkip {
+  status: string;
+  reason?: string | null;
+  minimum_prior_payments?: number;
+  vendors_with_insufficient_history?: number;
+}
+
+export interface AnomalyDetectionRunSummary {
+  finding_count?: number;
+  new_findings?: number;
+  previously_detected_findings?: number;
+  dismissed_findings_preserved?: number;
+  findings_by_type?: Record<string, number>;
+  rule_skips?: Record<string, AnomalyDetectionRuleSkip>;
+}
+
+export interface AnomalyDetectionRun {
+  id: string;
+  status: "running" | "completed" | "failed";
+  rule_set_version: string;
+  started_at: string;
+  completed_at: string | null;
+  summary: AnomalyDetectionRunSummary;
+  error_details: Record<string, unknown> | null;
+}
+
 export type InvestigationStatus =
   | "running"
   | "completed"
@@ -682,6 +708,24 @@ export function updateFindingStatus(
     `anomalies/${encodeURIComponent(findingId)}/status`,
     requestBody,
   );
+}
+
+export function getAnomalyDetectionRuns({
+  limit = 10,
+  offset = 0,
+}: {
+  limit?: number;
+  offset?: number;
+} = {}): Promise<PaginatedResponse<AnomalyDetectionRun>> {
+  const query = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return apiClient.get(`anomalies/runs?${query.toString()}`);
+}
+
+export function runAnomalyDetection(): Promise<AnomalyDetectionRun> {
+  return apiClient.post("anomalies/detect", {});
 }
 
 export function getInvestigations({

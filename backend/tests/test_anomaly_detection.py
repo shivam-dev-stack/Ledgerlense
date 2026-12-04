@@ -995,3 +995,182 @@ def test_evidence_foreign_keys_reject_invalid_sources(
         with pytest.raises(IntegrityError):
             db.commit()
         db.rollback()
+
+
+def test_equal_split_installments_with_remaining_balance_are_not_duplicate_payments(
+    api_database: sessionmaker[Session],
+) -> None:
+    invoice_ids, transaction_ids = _seed_records(
+        api_database,
+        invoices=[
+            {"key": "split_inv", "number": "SPLIT-100", "amount": "100.00"},
+            {"key": "over_inv", "number": "DUP-200", "amount": "100.00"},
+        ],
+        transactions=[
+            {
+                "key": "split_p1",
+                "reference": "TXN-1",
+                "description": "FIRST INSTALLMENT FOR SPLIT-100",
+                "amount": "50.00",
+                "date": date(2026, 4, 1),
+            },
+            {
+                "key": "split_p2_unalloc",
+                "reference": "TXN-2",
+                "description": "SECOND INSTALLMENT FOR SPLIT-100",
+                "amount": "50.00",
+                "date": date(2026, 4, 2),
+            },
+            {
+                "key": "over_p1",
+                "reference": "TXN-3",
+                "description": "FIRST PAYMENT FOR DUP-200",
+                "amount": "60.00",
+                "date": date(2026, 4, 1),
+            },
+            {
+                "key": "over_p2_unalloc",
+                "reference": "TXN-4",
+                "description": "REPEATED PAYMENT FOR DUP-200",
+                "amount": "60.00",
+                "date": date(2026, 4, 2),
+            },
+        ],
+    )
+    _add_allocations(
+        api_database,
+        invoice_ids,
+        transaction_ids,
+        [("split_inv", "split_p1", "50.00"), ("over_inv", "over_p1", "60.00")],
+    )
+
+    with api_database() as db:
+        run_anomaly_detection(db)
+        findings = list(db.scalars(select(Finding)).all())
+
+    duplicate_findings = [
+        item for item in findings if item.finding_type == "duplicate_payment"
+    ]
+    assert len(duplicate_findings) == 1
+    assert duplicate_findings[0].invoice_id == invoice_ids["over_inv"]
+    assert duplicate_findings[0].bank_transaction_id == transaction_ids["over_p2_unalloc"]
+
+    # Adding a third equal split installment (exceeding cumulative invoice total) DOES flag.
+    with api_database() as db:
+        first_tx = db.get(BankTransaction, transaction_ids["split_p1"])
+        assert first_tx is not None
+        third_id = uuid4()
+        db.add(
+            BankTransaction(
+                id=third_id,
+                transaction_date=date(2026, 4, 3),
+                description="THIRD INSTALLMENT FOR SPLIT-100",
+                reference_number="TXN-5",
+                direction="debit",
+                amount=Decimal("50.00"),
+                currency="INR",
+                source_document_id=first_tx.source_document_id,
+                extraction_id=first_tx.extraction_id,
+                source_row_number=99,
+            )
+        )
+        db.commit()
+
+    with api_database() as db:
+        run_anomaly_detection(db)
+        split_dups = list(
+            db.scalars(
+                select(Finding).where(
+                    Finding.finding_type == "duplicate_payment",
+                    Finding.invoice_id == invoice_ids["split_inv"],
+                )
+            ).all()
+        )
+    assert len(split_dups) == 1
+    assert split_dups[0].bank_transaction_id == third_id
+
+
+def test_refund_reversal_detection_uses_reference_and_description_pairing(
+    api_database: sessionmaker[Session],
+) -> None:
+    _, transaction_ids = _seed_records(
+        api_database,
+        invoices=[
+            {"key": "inv_imp", "number": "IMP-2026-0001", "amount": "64472.66"},
+            {"key": "inv_ast", "number": "AST-2026-0001", "amount": "500.00"},
+        ],
+        transactions=[
+            {
+                "key": "orig_imp_debit",
+                "reference": "TXN-0094",
+                "description": "NEFT PAYMENT TO Ironleaf FOR IMP-2026-0001",
+                "amount": "64472.66",
+                "direction": "debit",
+                "date": date(2026, 6, 8),
+            },
+            {
+                "key": "paired_unique_window_credit",
+                "reference": "TXN-0100",
+                "description": "BANK REVERSAL OF PRIOR PAYMENT",
+                "amount": "64472.66",
+                "direction": "credit",
+                "date": date(2026, 6, 18),
+            },
+            {
+                "key": "orig_ast_debit",
+                "reference": "TXN-0200",
+                "description": "NEFT PAYMENT FOR AST-2026-0001",
+                "amount": "500.00",
+                "direction": "debit",
+                "date": date(2026, 6, 1),
+            },
+            {
+                "key": "paired_shared_invoice_credit",
+                "reference": "REV-900",
+                "description": "REVERSAL FOR AST-2026-0001",
+                "amount": "500.00",
+                "direction": "credit",
+                "date": date(2026, 6, 5),
+            },
+            {
+                "key": "ordinary_equal_credit",
+                "reference": "RCPT-0083",
+                "description": "CUSTOMER RECEIPT DEMO-0083",
+                "amount": "500.00",
+                "direction": "credit",
+                "date": date(2026, 6, 6),
+            },
+            {
+                "key": "unexplained_ref_reversal",
+                "reference": "REV-0042",
+                "description": "INCOMING BANK ADJUSTMENT",
+                "amount": "120.00",
+                "direction": "credit",
+                "date": date(2026, 6, 19),
+            },
+            {
+                "key": "conflicting_invoice_reversal",
+                "reference": "TXN-0300",
+                "description": "REFUND FOR UNKNOWN-2026-9999",
+                "amount": "500.00",
+                "direction": "credit",
+                "date": date(2026, 6, 20),
+            },
+        ],
+    )
+
+    with api_database() as db:
+        run_anomaly_detection(db)
+        reversal_findings = list(
+            db.scalars(
+                select(Finding).where(
+                    Finding.finding_type == "refund_or_reversal_review"
+                )
+            ).all()
+        )
+
+    flagged_tx_ids = {item.bank_transaction_id for item in reversal_findings}
+    assert flagged_tx_ids == {
+        transaction_ids["unexplained_ref_reversal"],
+        transaction_ids["conflicting_invoice_reversal"],
+    }

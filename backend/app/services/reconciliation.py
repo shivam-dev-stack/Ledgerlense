@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
@@ -24,6 +24,19 @@ from app.services.normalization import normalize_currency, normalize_invoice_num
 logger = logging.getLogger(__name__)
 ALGORITHM_VERSION = "deterministic-v1"
 CENT = Decimal("0.01")
+REFUND_REVERSAL_PATTERN = re.compile(
+    r"(?<![A-Z0-9])("
+    r"REFUND(?:S|ED|ING)?|"
+    r"REVERSAL(?:S)?|"
+    r"REVERSED|"
+    r"CHARGEBACK(?:S)?|"
+    r"CREDIT[\s_-]+(?:NOTE|MEMO)|"
+    r"RETURNED[\s_-]+PAYMENT|"
+    r"PAYMENT[\s_-]+RETURN|"
+    r"REV[-_]\d+"
+    r")(?![A-Z0-9])",
+    re.IGNORECASE,
+)
 
 
 class ReconciliationNotFoundError(Exception):
@@ -138,14 +151,10 @@ def _transaction_text(transaction: BankTransaction) -> str:
 
 
 def _is_refund_or_reversal(transaction: BankTransaction) -> bool:
-    return transaction.direction == "credit" or bool(
-        transaction.description
-        and re.search(
-            r"\b(refund|reversal|reversed|chargeback)\b",
-            transaction.description,
-            re.IGNORECASE,
-        )
-    )
+    text = _transaction_text(transaction)
+    if not text:
+        return False
+    return REFUND_REVERSAL_PATTERN.search(text) is not None
 
 
 def _date_within_window(
@@ -353,14 +362,14 @@ def _transaction_status(
 ) -> str:
     if transaction.direction != "debit":
         return "requires_review" if has_pending_candidate else "unallocated"
+    if allocated_amount == transaction.amount:
+        return "fully_allocated"
     if has_pending_candidate:
         return "requires_review"
     if allocated_amount == 0:
         return "unallocated"
     if allocated_amount < transaction.amount:
         return "partially_allocated"
-    if allocated_amount == transaction.amount:
-        return "fully_allocated"
     return "requires_review"
 
 
@@ -375,7 +384,8 @@ def _run_summary(
     pending_transaction_ids = set(
         db.scalars(
             select(ReconciliationCandidate.bank_transaction_id).where(
-                ReconciliationCandidate.status == "pending"
+                ReconciliationCandidate.reconciliation_run_id == run_id,
+                ReconciliationCandidate.status == "pending",
             )
         ).all()
     )
@@ -540,6 +550,10 @@ def run_reconciliation(
                     warnings.append(
                         "Refunds and reversals are not eligible for invoice allocations"
                     )
+                elif transaction.direction != "debit":
+                    warnings.append(
+                        "Only debit transactions are eligible for invoice allocations"
+                    )
                 if transaction.currency != invoice.currency:
                     warnings.append("Transaction and invoice currencies do not match")
                 if invoice_balances[invoice.id] <= 0:
@@ -636,6 +650,7 @@ def run_reconciliation(
                     candidate.status = "allocated"
                     automatic_allocation_count += 1
 
+        db.flush()
         run.status = "completed"
         run.completed_at = datetime.now(UTC)
         run.summary = _run_summary(
@@ -703,6 +718,15 @@ def list_reconciliation_candidates(
             )
             or 0
         )
+        has_invoice_order = case(
+            (ReconciliationCandidate.invoice_id.is_not(None), 0),
+            else_=1,
+        )
+        allocation_priority = case(
+            (ReconciliationCandidate.status == "allocated", 0),
+            (ReconciliationCandidate.status == "pending", 1),
+            else_=2,
+        )
         items = list(
             db.scalars(
                 select(ReconciliationCandidate)
@@ -713,8 +737,11 @@ def list_reconciliation_candidates(
                 )
                 .where(*filters)
                 .order_by(
+                    has_invoice_order.asc(),
+                    allocation_priority.asc(),
+                    ReconciliationCandidate.matching_score.desc(),
                     ReconciliationCandidate.created_at.desc(),
-                    ReconciliationCandidate.id,
+                    ReconciliationCandidate.id.asc(),
                 )
                 .limit(limit)
                 .offset(offset)
@@ -918,14 +945,32 @@ def get_transaction_allocation_status(
                 PaymentAllocation.bank_transaction_id == transaction_id
             )
         ) or Decimal("0.00")
+        latest_run_id = db.scalar(
+            select(ReconciliationRun.id)
+            .where(
+                ReconciliationRun.status == "completed",
+                ReconciliationRun.algorithm_version != "manual-v1",
+            )
+            .order_by(
+                ReconciliationRun.completed_at.desc(),
+                ReconciliationRun.started_at.desc(),
+                ReconciliationRun.id.desc(),
+            )
+            .limit(1)
+        )
+        pending_filters = [
+            ReconciliationCandidate.bank_transaction_id == transaction_id,
+            ReconciliationCandidate.status == "pending",
+        ]
+        if latest_run_id is not None:
+            pending_filters.append(
+                ReconciliationCandidate.reconciliation_run_id == latest_run_id
+            )
         has_pending = (
             db.scalar(
                 select(func.count())
                 .select_from(ReconciliationCandidate)
-                .where(
-                    ReconciliationCandidate.bank_transaction_id == transaction_id,
-                    ReconciliationCandidate.status == "pending",
-                )
+                .where(*pending_filters)
             )
             or 0
         ) > 0
