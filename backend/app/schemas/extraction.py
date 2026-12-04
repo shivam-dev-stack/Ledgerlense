@@ -5,6 +5,19 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+import re
+
+def normalize_decimal_input(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+
+    value = value.strip()
+
+    if re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d+)?", value):
+        return value.replace(",", "")
+
+    return value
+
 InvoiceFieldName = Literal[
     "invoice_number",
     "vendor_name",
@@ -63,14 +76,16 @@ class InvoiceLineItem(BaseModel):
     tax_amount: Decimal | None = None
     line_total: Decimal | None = None
 
-    @field_validator("quantity", "unit_price", "tax_amount", "line_total")
+    @field_validator(
+        "quantity",
+        "unit_price",
+        "tax_amount",
+        "line_total",
+        mode="before",
+    )
     @classmethod
-    def amounts_are_finite_and_non_negative(
-        cls, value: Decimal | None
-    ) -> Decimal | None:
-        if value is not None and (not value.is_finite() or value < 0):
-            raise ValueError("Invoice line item values must be finite and non-negative")
-        return value
+    def normalize_numeric_values(cls, value: object) -> object:
+        return normalize_decimal_input(value)
 
 
 class InvoiceExtraction(BaseModel):
@@ -100,6 +115,16 @@ class InvoiceExtraction(BaseModel):
         if isinstance(value, str):
             return value.strip() or None
         return value
+
+    @field_validator(
+    "subtotal",
+    "tax_amount",
+    "total_amount",
+    mode="before",
+)
+    @classmethod
+    def normalize_monetary_values(cls, value: object) -> object:
+        return normalize_decimal_input(value)
 
     @field_validator("subtotal", "tax_amount", "total_amount")
     @classmethod

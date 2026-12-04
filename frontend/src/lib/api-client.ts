@@ -420,6 +420,24 @@ export interface DashboardData {
   investigations: Investigation[];
 }
 
+export type ExtractionStatus =
+  | "completed"
+  | "partial"
+  | "needs_ocr"
+  | "awaiting_ai"
+  | "failed";
+
+export interface DocumentExtractionMetadata {
+  id: string;
+  document_id: string;
+  extraction_version: number;
+  extraction_status: ExtractionStatus;
+  raw_extraction: Record<string, unknown>;
+  validation_errors: Record<string, unknown>[];
+  extracted_at: string;
+  created_at: string;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -538,6 +556,10 @@ export const apiClient = {
     request<T>(path, {
       method: "POST",
       body: formData,
+    }),
+  postEmpty: <T>(path: string) =>
+    request<T>(path, {
+      method: "POST",
     }),
 };
 
@@ -685,6 +707,29 @@ export function getDocuments({
     offset: String(offset),
   });
   return apiClient.get(`documents?${query.toString()}`);
+}
+
+export function extractDocument(
+  documentId: string,
+  force = false,
+): Promise<DocumentExtractionMetadata> {
+  const query = new URLSearchParams();
+
+  if (force) query.set("force", "true");
+
+  const suffix = query.size ? `?${query.toString()}` : "";
+
+  return apiClient.postEmpty(
+    `documents/${encodeURIComponent(documentId)}/extract${suffix}`,
+  );
+}
+
+export function getDocumentExtractions(
+  documentId: string,
+): Promise<DocumentExtractionMetadata[]> {
+  return apiClient.get(
+    `documents/${encodeURIComponent(documentId)}/extractions`,
+  );
 }
 
 export function getReconciliationRuns({

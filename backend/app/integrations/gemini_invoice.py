@@ -46,15 +46,27 @@ def extract_invoice_json(
         ),
     )
     try:
+        logger.info(
+            "Starting Gemini invoice request: model=%s pages=%d",
+            settings.gemini_model,
+            len(pages),
+        )
+
         response = client.models.generate_content(
             model=settings.gemini_model,
             contents=prompt,
             config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=InvoiceModelOutput,
-            ),
-        )
+                        response_mime_type="application/json",
+                        response_json_schema=InvoiceModelOutput.model_json_schema(),
+                    ),
+                )
+
     except (errors.APIError, httpx.HTTPError, TimeoutError) as exc:
+        logger.exception(
+            "Gemini invoice request failed: model=%s",
+            settings.gemini_model,
+        )
+
         if isinstance(exc, errors.APIError):
             logger.warning(
                 "Gemini invoice extraction failed: status=%s message=%s",
@@ -69,8 +81,9 @@ def extract_invoice_json(
             )
 
         raise GeminiUnavailableError("provider_error") from exc
+
     finally:
-        client.close()
+            client.close()
 
     response_text = response.text
     if not response_text:

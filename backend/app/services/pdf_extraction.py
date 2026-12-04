@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 import pymupdf
 from pydantic import ValidationError
-
+import logging
 from app.core.config import Settings
 from app.integrations.gemini_invoice import (
     GeminiUnavailableError,
@@ -22,6 +22,8 @@ REQUIRED_INVOICE_FIELDS = (
     "currency",
     "total_amount",
 )
+
+logger = logging.getLogger(__name__)
 
 
 def extract_pdf_pages(content: bytes) -> list[dict[str, Any]]:
@@ -201,17 +203,22 @@ def extract_invoice_pdf(
         response_data = json.loads(response_text, parse_float=Decimal)
         output = InvoiceModelOutput.model_validate(response_data)
         extracted, validation_errors = _validate_invoice_output(output, pages)
-    except (json.JSONDecodeError, ValidationError, TypeError, ValueError):
+    except (json.JSONDecodeError, ValidationError, TypeError, ValueError) as exc:
+        logger.exception(
+            "Invoice model output validation failed: error_type=%s",
+            type(exc).__name__,
+        )
+
+        if isinstance(exc, ValidationError):
+            logger.error("Validation details: %s", exc.errors())
+
         return {
             "status": "failed",
             "raw_extraction": raw_extraction,
             "validation_errors": [
                 {
                     "code": "invalid_model_output",
-                    "message": (
-                        "Gemini returned invoice data that did not match "
-                        "the extraction schema"
-                    ),
+                    "message": "Gemini returned invoice data that did not match the extraction schema",
                 }
             ],
         }

@@ -18,6 +18,23 @@ from app.services.csv_extraction import (
 from app.services.pdf_extraction import extract_invoice_pdf, extract_pdf_pages
 from scripts.generate_synthetic_data import generate_dataset
 
+from app.schemas.extraction import InvoiceExtraction
+from decimal import Decimal
+
+
+def test_invoice_decimal_normalization():
+    invoice = InvoiceExtraction.model_validate(
+        {
+        "subtotal": "7,600.00",
+        "tax_amount": "1,368.00",
+        "total_amount": "8,968.00",
+        }
+    )
+
+    assert invoice.subtotal == Decimal("7600.00")
+    assert invoice.tax_amount == Decimal("1368.00")
+    assert invoice.total_amount == Decimal("8968.00")
+
 
 @pytest.fixture(scope="module")
 def synthetic_artifacts(tmp_path_factory: pytest.TempPathFactory) -> Path:

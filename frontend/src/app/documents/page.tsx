@@ -17,10 +17,11 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { ApiError, getDocuments, uploadDocument } from "@/lib/api-client";
+import { ApiError, getDocuments, uploadDocument, extractDocument } from "@/lib/api-client";
 import type {
   DocumentMetadata,
   DocumentProcessingStatus,
+  DocumentExtractionMetadata
 } from "@/lib/api-client";
 import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { EmptyState } from "@/components/dashboard/empty-state";
@@ -136,6 +137,18 @@ function UploadNotice({
   );
 }
 
+function extractionStatusLabel(status: string) {
+  const labels: Record<string, string> = {
+    completed: "Text extracted",
+    partial: "Partially extracted",
+    needs_ocr: "OCR required",
+    awaiting_ai: "Awaiting AI",
+    failed: "Extraction failed",
+  };
+
+  return labels[status] ?? status;
+}
+
 export default function DocumentsPage() {
   const [documents, setDocuments] = useState<DocumentMetadata[]>([]);
   const [total, setTotal] = useState(0);
@@ -154,6 +167,16 @@ export default function DocumentsPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadInFlightRef = useRef(false);
   const initialLoadStartedRef = useRef(false);
+  const [extractingDocumentId, setExtractingDocumentId] =
+    useState<string | null>(null);
+
+  const [extractionResults, setExtractionResults] = useState<
+    Record<string, DocumentExtractionMetadata>
+  >({});
+
+  const [extractionErrors, setExtractionErrors] = useState<
+    Record<string, string>
+  >({});
 
   const loadDocuments = useCallback(async (reset = true) => {
     if (reset) {
@@ -182,6 +205,41 @@ export default function DocumentsPage() {
       setIsLoadingMore(false);
     }
   }, [documents.length]);
+
+  async function handleExtract(documentId: string) {
+    if (extractingDocumentId) return;
+
+    setExtractingDocumentId(documentId);
+
+    setExtractionErrors((current) => {
+      const next = { ...current };
+      delete next[documentId];
+      return next;
+    });
+
+    try {
+      const result = await extractDocument(documentId);
+
+      setExtractionResults((current) => ({
+        ...current,
+        [documentId]: result,
+      }));
+    } catch (error) {
+      const message =
+        error instanceof ApiError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : "Text extraction failed. Please try again.";
+
+      setExtractionErrors((current) => ({
+        ...current,
+        [documentId]: message,
+      }));
+    } finally {
+      setExtractingDocumentId(null);
+    }
+  }
 
   useEffect(() => {
     if (initialLoadStartedRef.current) return;
@@ -304,11 +362,10 @@ export default function DocumentsPage() {
           <CardContent className="p-5 pt-3 sm:p-6 sm:pt-4">
             <form onSubmit={submitUpload}>
               <div
-                className={`rounded-xl border border-dashed px-5 py-8 text-center transition-colors sm:py-10 ${
-                  isDragging
+                className={`rounded-xl border border-dashed px-5 py-8 text-center transition-colors sm:py-10 ${isDragging
                     ? "border-primary bg-emerald-50/60"
                     : "border-slate-300 bg-slate-50/50"
-                }`}
+                  }`}
                 onDragEnter={(event) => {
                   event.preventDefault();
                   setIsDragging(true);
@@ -484,6 +541,8 @@ export default function DocumentsPage() {
                         <th className="px-4 py-3 font-medium">Type</th>
                         <th className="px-4 py-3 font-medium">Uploaded</th>
                         <th className="px-4 py-3 font-medium">Status</th>
+                        <th className="px-4 py-3 font-medium">Extraction</th>
+                        <th className="px-4 py-3 font-medium">Actions</th>
                         <th className="px-5 py-3 text-right font-medium sm:px-6">
                           Identifier
                         </th>
@@ -521,6 +580,64 @@ export default function DocumentsPage() {
                                 document.processing_status,
                               )}
                             />
+                          </td>
+                          <td className="px-4 py-4">
+                            {extractionResults[document.id] ? (
+                              <div className="space-y-1">
+                                <StatusBadge
+                                  status={extractionStatusLabel(
+                                    extractionResults[document.id].extraction_status,
+                                  )}
+                                />
+                                <p className="text-xs text-muted-foreground">
+                                  Version {extractionResults[document.id].extraction_version}
+                                </p>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">
+                                Not extracted in this session
+                              </span>
+                            )}
+
+                            {extractionErrors[document.id] ? (
+                              <p
+                                className="mt-2 max-w-[220px] text-xs text-rose-700"
+                                role="alert"
+                              >
+                                {extractionErrors[document.id]}
+                              </p>
+                            ) : null}
+                          </td>
+
+                          <td className="px-4 py-4">
+                            <div className="flex flex-col items-start gap-2">
+                              <Button
+                                disabled={extractingDocumentId !== null}
+                                onClick={() => void handleExtract(document.id)}
+                                size="sm"
+                                variant="outline"
+                              >
+                                {extractingDocumentId === document.id ? (
+                                  <LoaderCircle
+                                    aria-hidden="true"
+                                    className="animate-spin"
+                                  />
+                                ) : (
+                                  <FileText aria-hidden="true" />
+                                )}
+
+                                {extractingDocumentId === document.id
+                                  ? "Extracting…"
+                                  : "Extract text"}
+                              </Button>
+
+                              {extractionResults[document.id]?.extraction_status ===
+                                "awaiting_ai" ? (
+                                <span className="max-w-[180px] text-xs text-amber-700">
+                                  Raw extraction is available; AI structuring is pending.
+                                </span>
+                              ) : null}
+                            </div>
                           </td>
                           <td
                             className="px-5 py-4 text-right font-mono text-xs text-muted-foreground sm:px-6"
