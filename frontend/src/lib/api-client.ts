@@ -751,6 +751,14 @@ export function createInvestigation(
   return apiClient.post("investigations", requestBody);
 }
 
+export function retryInvestigation(
+  investigationId: string,
+): Promise<Investigation> {
+  return apiClient.postEmpty(
+    `investigations/${encodeURIComponent(investigationId)}/retry`,
+  );
+}
+
 export function getInvestigation(
   investigationId: string,
 ): Promise<Investigation> {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -26,6 +26,7 @@ import {
 import {
   getFinding,
   getInvestigation,
+  retryInvestigation,
   type Finding,
   type Investigation,
   type InvestigationMaterialClaim,
@@ -153,10 +154,16 @@ function InvestigationContent({
   investigation,
   findings,
   unavailableFindingIds,
+  isRetrying,
+  retryError,
+  onRetryInvestigation,
 }: {
   investigation: Investigation;
   findings: Finding[];
   unavailableFindingIds: string[];
+  isRetrying: boolean;
+  retryError: string | null;
+  onRetryInvestigation: () => void;
 }) {
   const synthesis = investigation.final_report;
   const evidenceById = useMemo(() => {
@@ -241,7 +248,7 @@ function InvestigationContent({
           {investigation.status === "failed" ? (
             <div
               aria-live="polite"
-              className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900"
+              className="space-y-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900"
               role="alert"
             >
               <div className="flex items-start gap-2">
@@ -257,8 +264,16 @@ function InvestigationContent({
                       {typeof investigation.error_summary.code === "string"
                         ? investigation.error_summary.code
                         : "unavailable"}
-                      {typeof investigation.error_summary.error_type === "string"
-                        ? ` · ${investigation.error_summary.error_type}`
+                      {typeof investigation.error_summary.error_category ===
+                      "string"
+                        ? ` · Category: ${formatStatus(investigation.error_summary.error_category)}`
+                        : ""}
+                      {typeof investigation.error_summary.provider_status ===
+                      "string"
+                        ? ` · Provider: ${investigation.error_summary.provider_status}`
+                        : ""}
+                      {typeof investigation.error_summary.attempts === "number"
+                        ? ` · Attempts: ${investigation.error_summary.attempts}`
                         : ""}
                     </p>
                   ) : null}
@@ -269,6 +284,28 @@ function InvestigationContent({
                   ) : null}
                 </div>
               </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  disabled={isRetrying}
+                  onClick={onRetryInvestigation}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  {isRetrying ? (
+                    <LoaderCircle
+                      aria-hidden="true"
+                      className="animate-spin"
+                    />
+                  ) : (
+                    <RefreshCw aria-hidden="true" />
+                  )}
+                  {isRetrying ? "Retrying…" : "Retry investigation"}
+                </Button>
+                {retryError ? (
+                  <span className="text-xs text-rose-800">{retryError}</span>
+                ) : null}
+              </div>
             </div>
           ) : null}
 
@@ -276,7 +313,7 @@ function InvestigationContent({
           investigation.status !== "failed" ? (
             <div
               aria-live="polite"
-              className={`rounded-lg border p-3 text-sm ${
+              className={`space-y-2 rounded-lg border p-3 text-sm ${
                 investigation.status === "completed_with_evidence"
                   ? "border-emerald-200 bg-emerald-50 text-emerald-950"
                   : "border-amber-200 bg-amber-50 text-amber-950"
@@ -286,9 +323,33 @@ function InvestigationContent({
               <p>{statusPresentation.description}</p>
               {investigation.status === "partially_investigated" &&
               typeof investigation.error_summary?.detail === "string" ? (
-                <p className="mt-1 text-xs">
+                <p className="text-xs">
                   {investigation.error_summary.detail}
                 </p>
+              ) : null}
+              {investigation.status === "partially_investigated" ? (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button
+                    disabled={isRetrying}
+                    onClick={onRetryInvestigation}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    {isRetrying ? (
+                      <LoaderCircle
+                        aria-hidden="true"
+                        className="animate-spin"
+                      />
+                    ) : (
+                      <RefreshCw aria-hidden="true" />
+                    )}
+                    {isRetrying ? "Retrying…" : "Retry investigation"}
+                  </Button>
+                  {retryError ? (
+                    <span className="text-xs text-rose-800">{retryError}</span>
+                  ) : null}
+                </div>
               ) : null}
             </div>
           ) : null}
@@ -707,6 +768,32 @@ export function InvestigationDetail({
     string | null
   >(null);
   const [retryCount, setRetryCount] = useState(0);
+  const [isRetryingInvestigation, setIsRetryingInvestigation] = useState(false);
+  const [retryInvestigationError, setRetryInvestigationError] = useState<
+    string | null
+  >(null);
+  const retryInFlightRef = useRef(false);
+
+  async function handleRetryExistingInvestigation() {
+    if (retryInFlightRef.current || isRetryingInvestigation) return;
+    retryInFlightRef.current = true;
+    setIsRetryingInvestigation(true);
+    setRetryInvestigationError(null);
+    try {
+      const updated = await retryInvestigation(investigationId);
+      setInvestigation(updated);
+      setRetryCount((current) => current + 1);
+    } catch (retryErr) {
+      setRetryInvestigationError(
+        retryErr instanceof Error
+          ? retryErr.message
+          : "Could not retry this investigation.",
+      );
+    } finally {
+      retryInFlightRef.current = false;
+      setIsRetryingInvestigation(false);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -821,6 +908,9 @@ export function InvestigationDetail({
         <InvestigationContent
           findings={findings}
           investigation={investigation}
+          isRetrying={isRetryingInvestigation}
+          onRetryInvestigation={() => void handleRetryExistingInvestigation()}
+          retryError={retryInvestigationError}
           unavailableFindingIds={unavailableFindingIds}
         />
       ) : null}

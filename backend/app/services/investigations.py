@@ -1,5 +1,6 @@
 import logging
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 from langgraph.errors import GraphRecursionError
@@ -9,7 +10,10 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings
 from app.models import Finding, Investigation, InvestigationFinding
-from app.schemas.investigation import InvestigationCreate
+from app.schemas.investigation import (
+    COMPLETED_INVESTIGATION_STATUSES,
+    InvestigationCreate,
+)
 from app.services.investigation_workflow import (
     WORKFLOW_VERSION,
     StructuredProvider,
@@ -24,6 +28,10 @@ class InvestigationInputError(Exception):
 
 
 class InvestigationNotFoundError(Exception):
+    pass
+
+
+class InvestigationConflictError(Exception):
     pass
 
 
@@ -107,6 +115,128 @@ def _finding_catalog(
     ]
 
 
+def _build_error_summary(errors: list[dict[str, Any]]) -> dict[str, Any]:
+    error_summary: dict[str, Any] = {
+        "code": errors[0]["code"],
+        "error_type": errors[0]["error_type"],
+    }
+    for optional_key in (
+        "detail",
+        "failure_status",
+        "retryable",
+        "error_category",
+        "provider_status",
+        "http_status",
+        "attempts",
+    ):
+        if optional_key in errors[0]:
+            error_summary[optional_key] = errors[0][optional_key]
+    return error_summary
+
+
+def _execute_investigation_workflow(
+    db: Session,
+    *,
+    investigation: Investigation,
+    user_question: str,
+    requested_ids: list[UUID],
+    catalog: list[dict[str, str]],
+    settings: Settings,
+    provider: StructuredProvider,
+    retry_count: int = 0,
+) -> Investigation:
+    try:
+        db.commit()
+        execution_metadata: dict[str, Any] = {
+            "workflow_version": WORKFLOW_VERSION,
+            "model_name": provider.model_name,
+            "tool_call_limit": settings.investigation_max_tool_calls,
+            "evidence_limit": settings.investigation_max_evidence,
+        }
+        if retry_count > 0:
+            execution_metadata["retry_count"] = retry_count
+        state = {
+            "investigation_id": str(investigation.id),
+            "user_question": user_question,
+            "requested_finding_ids": [str(item) for item in requested_ids],
+            "available_findings": catalog,
+            "available_finding_ids": [item["id"] for item in catalog],
+            "selected_finding_ids": [str(item) for item in requested_ids],
+            "retrieved_findings": [],
+            "retrieved_evidence": [],
+            "tool_results": [],
+            "errors": [],
+            "execution_metadata": execution_metadata,
+        }
+        graph = build_investigation_graph(
+            db=db,
+            settings=settings,
+            provider=provider,
+        )
+        result = graph.invoke(
+            state,
+            config={
+                "recursion_limit": settings.investigation_graph_recursion_limit
+            },
+        )
+        workflow_status = result.get("status", "failed")
+        result_metadata = result.get("execution_metadata", {})
+        if retry_count > 0:
+            result_metadata = {**result_metadata, "retry_count": retry_count}
+        status = _persisted_investigation_status(
+            workflow_status, result_metadata
+        )
+        selected_ids = {
+            UUID(value) for value in result.get("selected_finding_ids", [])
+        }
+        existing_ids = set(requested_ids)
+        for finding_id in sorted(selected_ids - existing_ids, key=str):
+            db.add(
+                InvestigationFinding(
+                    investigation_id=investigation.id,
+                    finding_id=finding_id,
+                )
+            )
+        investigation.status = status
+        investigation.final_report = (
+            result.get("final_report")
+            if workflow_status == "completed"
+            else None
+        )
+        investigation.execution_metadata = result_metadata
+        errors = result.get("errors", [])
+        if workflow_status == "failed" and errors:
+            investigation.error_summary = _build_error_summary(errors)
+        else:
+            investigation.error_summary = None
+        investigation.completed_at = datetime.now(UTC)
+        db.commit()
+    except GraphRecursionError:
+        db.rollback()
+        _persist_workflow_failure(
+            db,
+            investigation_id=investigation.id,
+            code="graph_recursion_limit",
+            error_type="GraphRecursionError",
+        )
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise InvestigationPersistenceError from exc
+    except Exception as exc:
+        logger.error("Investigation workflow failed (%s)", type(exc).__name__)
+        db.rollback()
+        _persist_workflow_failure(
+            db,
+            investigation_id=investigation.id,
+            code="workflow_execution_failed",
+            error_type=type(exc).__name__,
+        )
+    persisted = get_investigation(db, investigation.id)
+    if persisted is None:
+        raise InvestigationPersistenceError("Persisted investigation not found")
+    return persisted
+
+
 def create_investigation(
     db: Session,
     *,
@@ -139,97 +269,88 @@ def create_investigation(
         ],
     )
     db.add(investigation)
+    return _execute_investigation_workflow(
+        db,
+        investigation=investigation,
+        user_question=request.user_question,
+        requested_ids=requested_ids,
+        catalog=catalog,
+        settings=settings,
+        provider=provider,
+    )
+
+
+def retry_investigation(
+    db: Session,
+    *,
+    investigation_id: UUID,
+    settings: Settings,
+    provider: StructuredProvider,
+) -> Investigation:
     try:
-        db.commit()
-        state = {
-            "investigation_id": str(investigation.id),
-            "user_question": request.user_question,
-            "requested_finding_ids": [str(item) for item in requested_ids],
-            "available_findings": catalog,
-            "available_finding_ids": [item["id"] for item in catalog],
-            "selected_finding_ids": [str(item) for item in requested_ids],
-            "retrieved_findings": [],
-            "retrieved_evidence": [],
-            "tool_results": [],
-            "errors": [],
-            "execution_metadata": {
-                "workflow_version": WORKFLOW_VERSION,
-                "model_name": provider.model_name,
-                "tool_call_limit": settings.investigation_max_tool_calls,
-                "evidence_limit": settings.investigation_max_evidence,
-            },
-        }
-        graph = build_investigation_graph(
-            db=db,
-            settings=settings,
-            provider=provider,
+        query = (
+            select(Investigation)
+            .where(Investigation.id == investigation_id)
+            .options(selectinload(Investigation.finding_links))
         )
-        result = graph.invoke(
-            state,
-            config={
-                "recursion_limit": settings.investigation_graph_recursion_limit
-            },
-        )
-        workflow_status = result.get("status", "failed")
-        execution_metadata = result.get("execution_metadata", {})
-        status = _persisted_investigation_status(
-            workflow_status, execution_metadata
-        )
-        selected_ids = {
-            UUID(value) for value in result.get("selected_finding_ids", [])
-        }
-        existing_ids = set(requested_ids)
-        for finding_id in sorted(selected_ids - existing_ids, key=str):
-            db.add(
-                InvestigationFinding(
-                    investigation_id=investigation.id,
-                    finding_id=finding_id,
-                )
+        if db.get_bind().dialect.name != "sqlite":
+            query = query.with_for_update()
+        investigation = db.scalar(query)
+        if investigation is None:
+            db.rollback()
+            raise InvestigationNotFoundError("Investigation not found")
+        if investigation.status in COMPLETED_INVESTIGATION_STATUSES:
+            db.rollback()
+            raise InvestigationConflictError(
+                "Completed investigations cannot be retried"
             )
-        investigation.status = status
-        investigation.final_report = (
-            result.get("final_report")
-            if workflow_status == "completed"
-            else None
+        if investigation.status == "running":
+            db.rollback()
+            raise InvestigationConflictError(
+                "Investigation is already running"
+            )
+
+        existing_finding_ids = [
+            link.finding_id for link in investigation.finding_links
+        ]
+        catalog_request = InvestigationCreate(
+            user_question=investigation.user_question,
+            finding_ids=existing_finding_ids if existing_finding_ids else None,
         )
-        investigation.execution_metadata = execution_metadata
-        errors = result.get("errors", [])
-        if workflow_status == "failed" and errors:
-            error_summary = {
-                "code": errors[0]["code"],
-                "error_type": errors[0]["error_type"],
-            }
-            if "detail" in errors[0]:
-                error_summary["detail"] = errors[0]["detail"]
-            investigation.error_summary = error_summary
-        else:
-            investigation.error_summary = None
-        investigation.completed_at = datetime.now(UTC)
-        db.commit()
-    except GraphRecursionError:
+        catalog = _finding_catalog(
+            db, request=catalog_request, settings=settings
+        )
+        prev_retry = investigation.execution_metadata.get("retry_count", 0)
+        next_retry = (
+            prev_retry + 1
+            if isinstance(prev_retry, int) and not isinstance(prev_retry, bool)
+            else 1
+        )
+        investigation.status = "running"
+        investigation.final_report = None
+        investigation.error_summary = None
+        investigation.completed_at = None
+    except (
+        InvestigationConflictError,
+        InvestigationInputError,
+        InvestigationNotFoundError,
+    ):
         db.rollback()
-        _persist_workflow_failure(
-            db,
-            investigation_id=investigation.id,
-            code="graph_recursion_limit",
-            error_type="GraphRecursionError",
-        )
+        raise
     except SQLAlchemyError as exc:
         db.rollback()
         raise InvestigationPersistenceError from exc
-    except Exception as exc:
-        logger.error("Investigation workflow failed (%s)", type(exc).__name__)
-        db.rollback()
-        _persist_workflow_failure(
-            db,
-            investigation_id=investigation.id,
-            code="workflow_execution_failed",
-            error_type=type(exc).__name__,
-        )
-    persisted = get_investigation(db, investigation.id)
-    if persisted is None:
-        raise InvestigationPersistenceError("Persisted investigation not found")
-    return persisted
+
+    return _execute_investigation_workflow(
+        db,
+        investigation=investigation,
+        user_question=investigation.user_question,
+        requested_ids=existing_finding_ids,
+        catalog=catalog,
+        settings=settings,
+        provider=provider,
+        retry_count=next_retry,
+    )
 
 
 def _persist_workflow_failure(

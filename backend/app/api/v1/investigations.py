@@ -23,12 +23,14 @@ from app.services.investigation_reports import (
     get_or_create_investigation_report,
 )
 from app.services.investigations import (
+    InvestigationConflictError,
     InvestigationInputError,
     InvestigationNotFoundError,
     InvestigationPersistenceError,
     create_investigation,
     get_investigation,
     list_investigations,
+    retry_investigation,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,6 +99,49 @@ def list_investigations_endpoint(
             detail="Investigation service unavailable",
         ) from exc
     return InvestigationPage(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.post(
+    "/{investigation_id}/retry",
+    response_model=InvestigationRead,
+)
+def retry_investigation_endpoint(
+    investigation_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    provider: Annotated[
+        GeminiInvestigationProvider, Depends(get_investigation_provider)
+    ],
+) -> InvestigationRead:
+    try:
+        investigation = retry_investigation(
+            db,
+            investigation_id=investigation_id,
+            settings=settings,
+            provider=provider,
+        )
+    except InvestigationNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Investigation not found",
+        ) from exc
+    except InvestigationConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except InvestigationInputError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except InvestigationPersistenceError as exc:
+        logger.error("Investigation retry persistence failed")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Investigation service unavailable",
+        ) from exc
+    return InvestigationRead.model_validate(investigation)
 
 
 @router.get("/{investigation_id}", response_model=InvestigationRead)

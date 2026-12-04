@@ -32,6 +32,8 @@ from app.models import (
     Finding,
     FindingEvidence,
     Investigation,
+    InvestigationFinding,
+    InvestigationReportVersion,
     Invoice,
     PaymentAllocation,
     ReconciliationCandidate,
@@ -2001,3 +2003,274 @@ def test_missing_gemini_key_is_a_controlled_provider_failure(
             response_schema=InvestigationReport,
         )
     assert error.value.code == "missing_api_key"
+
+
+@pytest.mark.parametrize(
+    ("status_code", "provider_status", "expected_category"),
+    [
+        (429, "RESOURCE_EXHAUSTED", "rate_limited"),
+        (500, "INTERNAL", "provider_internal_error"),
+        (502, "BAD_GATEWAY", "provider_bad_gateway"),
+        (503, "UNAVAILABLE", "provider_unavailable"),
+        (504, "DEADLINE_EXCEEDED", "provider_timeout"),
+    ],
+)
+def test_gemini_provider_retries_transient_errors_and_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status_code: int,
+    provider_status: str,
+    expected_category: str,
+) -> None:
+    settings = Settings(
+        postgres_db="test",
+        postgres_user="test",
+        postgres_password="test",
+        gemini_api_key=SecretStr("super-secret-gemini-key"),
+        investigation_model="gemini-3.5-flash-lite",
+        investigation_timeout_seconds=15,
+    )
+    attempts = 0
+    delays: list[float] = []
+
+    class FakeModels:
+        def generate_content(self, **_: Any) -> Any:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise gemini_investigation.errors.ServerError(
+                    status_code,
+                    {
+                        "error": {
+                            "status": provider_status,
+                            "message": "temporary upstream error",
+                        }
+                    },
+                )
+            return type("Response", (), {"text": '{"summary": "ok"}'})()
+
+    class FakeClient:
+        models = FakeModels()
+
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(gemini_investigation.genai, "Client", FakeClient)
+    provider = GeminiInvestigationProvider(
+        settings,
+        base_backoff_seconds=0.5,
+        max_backoff_seconds=4.0,
+        sleep_fn=delays.append,
+        jitter_fn=lambda _low, _high: 0.75,
+    )
+
+    with caplog.at_level("INFO"):
+        result = provider.generate_json(
+            prompt="SENSITIVE PROMPT DATA 15219.03",
+            response_schema=InvestigationReport,
+        )
+
+    assert result == '{"summary": "ok"}'
+    assert attempts == 3
+    assert delays == [0.375, 0.75]
+    assert "attempt=1/3" in caplog.text
+    assert "attempt=2/3" in caplog.text
+    assert "attempt=3/3" in caplog.text
+    assert "latency_ms=" in caplog.text
+    assert f"provider_status={provider_status}" in caplog.text
+    assert f"error_category={expected_category}" in caplog.text
+    assert "provider_status=OK" in caplog.text
+    assert "super-secret-gemini-key" not in caplog.text
+    assert "SENSITIVE PROMPT DATA" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("status_code", "provider_status", "expected_category"),
+    [
+        (401, "UNAUTHENTICATED", "authentication_error"),
+        (403, "PERMISSION_DENIED", "authentication_error"),
+        (400, "INVALID_ARGUMENT", "invalid_request"),
+    ],
+)
+def test_gemini_provider_does_not_retry_permanent_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+    provider_status: str,
+    expected_category: str,
+) -> None:
+    settings = Settings(
+        postgres_db="test",
+        postgres_user="test",
+        postgres_password="test",
+        gemini_api_key=SecretStr("bad-key"),
+        investigation_model="gemini-3.5-flash-lite",
+    )
+    attempts = 0
+    delays: list[float] = []
+
+    class FakeModels:
+        def generate_content(self, **_: Any) -> None:
+            nonlocal attempts
+            attempts += 1
+            raise gemini_investigation.errors.ClientError(
+                status_code,
+                {"error": {"status": provider_status, "message": "rejected"}},
+            )
+
+    class FakeClient:
+        models = FakeModels()
+
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(gemini_investigation.genai, "Client", FakeClient)
+    provider = GeminiInvestigationProvider(settings, sleep_fn=delays.append)
+
+    with pytest.raises(GeminiInvestigationError) as error:
+        provider.generate_json(
+            prompt="A synthetic test prompt",
+            response_schema=InvestigationReport,
+        )
+
+    assert attempts == 1
+    assert delays == []
+    assert error.value.code == "provider_error"
+    assert error.value.retryable is False
+    assert error.value.http_status == status_code
+    assert error.value.provider_status == provider_status
+    assert error.value.error_category == expected_category
+    assert error.value.attempts == 1
+
+
+def test_gemini_provider_exhausts_retries_and_allows_retry_of_existing_investigation(
+    investigation_db: tuple[sessionmaker[Session], Settings],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory, base_settings = investigation_db
+    settings = base_settings.model_copy(
+        update={
+            "gemini_api_key": SecretStr("secret-api-key"),
+            "investigation_model": "gemini-3.5-flash-lite",
+        }
+    )
+    ids = _seed_finding(factory)
+    delays: list[float] = []
+    call_count = 0
+
+    class FakeModels:
+        def generate_content(self, **_: Any) -> Any:
+            nonlocal call_count
+            call_count += 1
+            if call_count <= 3:
+                raise gemini_investigation.errors.ServerError(
+                    503,
+                    {
+                        "error": {
+                            "status": "UNAVAILABLE",
+                            "message": "model overloaded",
+                        }
+                    },
+                )
+            if call_count == 4:
+                return type(
+                    "Response",
+                    (),
+                    {"text": json.dumps(_plan(ids["finding_id"]))},
+                )()
+            return type(
+                "Response", (), {"text": json.dumps(_report(ids))}
+            )()
+
+    class FakeClient:
+        models = FakeModels()
+
+        def __init__(self, **_: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(gemini_investigation.genai, "Client", FakeClient)
+    provider = GeminiInvestigationProvider(
+        settings,
+        base_backoff_seconds=0.25,
+        max_backoff_seconds=2.0,
+        sleep_fn=delays.append,
+        jitter_fn=lambda _low, _high: 1.0,
+    )
+    app.dependency_overrides[get_investigation_provider] = lambda: provider
+    app.dependency_overrides[get_settings] = lambda: settings
+
+    import asyncio
+
+    async def exercise() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            created = await client.post(
+                "/api/v1/investigations",
+                json={
+                    "user_question": "Why did invoice 50 fail?",
+                    "finding_ids": [str(ids["finding_id"])],
+                },
+            )
+            assert created.status_code == 201
+            created_body = created.json()
+
+            retried = await client.post(
+                f"/api/v1/investigations/{created_body['id']}/retry"
+            )
+            assert retried.status_code == 200
+            retried_body = retried.json()
+
+            report_resp = await client.get(
+                f"/api/v1/investigations/{created_body['id']}/report"
+            )
+            assert report_resp.status_code == 200
+
+            conflict_resp = await client.post(
+                f"/api/v1/investigations/{created_body['id']}/retry"
+            )
+            assert conflict_resp.status_code == 409
+            return created_body, retried_body, report_resp.json(), conflict_resp.json()
+
+    created_body, retried_body, _report_body, _conflict = asyncio.run(exercise())
+
+    assert call_count == 5
+    assert delays == [0.25, 0.5]
+    assert created_body["status"] == "failed"
+    assert created_body["error_summary"] == {
+        "code": "provider_error",
+        "error_type": "GeminiInvestigationError",
+        "failure_status": "retryable_provider_failure",
+        "retryable": True,
+        "error_category": "provider_unavailable",
+        "provider_status": "UNAVAILABLE",
+        "http_status": 503,
+        "attempts": 3,
+    }
+
+    assert retried_body["id"] == created_body["id"]
+    assert retried_body["status"] == "completed_with_evidence"
+    assert retried_body["error_summary"] is None
+    assert retried_body["execution_metadata"]["retry_count"] == 1
+    assert retried_body["related_finding_ids"] == [str(ids["finding_id"])]
+
+    with factory() as db:
+        inv_count = db.scalar(select(func.count()).select_from(Investigation))
+        link_count = db.scalar(select(func.count()).select_from(InvestigationFinding))
+        finding_count = db.scalar(select(func.count()).select_from(Finding))
+        report_count = db.scalar(
+            select(func.count()).select_from(InvestigationReportVersion)
+        )
+        assert inv_count == 1
+        assert link_count == 1
+        assert finding_count == 1
+        assert report_count == 1

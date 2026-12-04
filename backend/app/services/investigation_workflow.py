@@ -44,7 +44,7 @@ class InvestigationState(TypedDict, total=False):
     tool_results: list[dict[str, Any]]
     investigation_plan: dict[str, Any]
     final_report: dict[str, Any] | None
-    errors: list[dict[str, str]]
+    errors: list[dict[str, Any]]
     execution_metadata: dict[str, Any]
     status: str
 
@@ -66,11 +66,34 @@ class InvestigationReportError(Exception):
 
 
 def _failure(
-    code: str, error_type: str, detail: str | None = None
-) -> dict[str, str]:
-    failure = {"code": code, "error_type": error_type}
+    code: str,
+    error_type: str,
+    detail: str | None = None,
+    *,
+    retryable: bool | None = None,
+    error_category: str | None = None,
+    provider_status: str | None = None,
+    http_status: int | None = None,
+    attempts: int | None = None,
+) -> dict[str, Any]:
+    failure: dict[str, Any] = {"code": code, "error_type": error_type}
     if detail is not None:
         failure["detail"] = detail
+    if retryable is not None:
+        failure["retryable"] = retryable
+        failure["failure_status"] = (
+            "retryable_provider_failure"
+            if retryable
+            else "permanent_provider_failure"
+        )
+    if error_category is not None:
+        failure["error_category"] = error_category
+    if provider_status is not None:
+        failure["provider_status"] = provider_status
+    if http_status is not None:
+        failure["http_status"] = http_status
+    if attempts is not None:
+        failure["attempts"] = attempts
     return failure
 
 
@@ -385,8 +408,25 @@ def _append_error(
     node: str,
     *,
     detail: str | None = None,
+    retryable: bool | None = None,
+    error_category: str | None = None,
+    provider_status: str | None = None,
+    http_status: int | None = None,
+    attempts: int | None = None,
 ) -> InvestigationState:
-    errors = [*state.get("errors", []), _failure(code, error_type, detail)]
+    errors = [
+        *state.get("errors", []),
+        _failure(
+            code,
+            error_type,
+            detail,
+            retryable=retryable,
+            error_category=error_category,
+            provider_status=provider_status,
+            http_status=http_status,
+            attempts=attempts,
+        ),
+    ]
     return _record_node(state, node, errors=errors)
 
 
@@ -450,7 +490,15 @@ def build_investigation_graph(
             )
         except GeminiInvestigationError as exc:
             return _append_error(
-                state, exc.code, "GeminiInvestigationError", "plan"
+                state,
+                exc.code,
+                "GeminiInvestigationError",
+                "plan",
+                retryable=exc.retryable,
+                error_category=exc.error_category,
+                provider_status=exc.provider_status,
+                http_status=exc.http_status,
+                attempts=exc.attempts,
             )
         except InvestigationPlanError:
             return _append_error(
@@ -673,7 +721,15 @@ def build_investigation_graph(
             report = _request_report(provider, state)
         except GeminiInvestigationError as exc:
             return _append_error(
-                state, exc.code, "GeminiInvestigationError", "synthesize"
+                state,
+                exc.code,
+                "GeminiInvestigationError",
+                "synthesize",
+                retryable=exc.retryable,
+                error_category=exc.error_category,
+                provider_status=exc.provider_status,
+                http_status=exc.http_status,
+                attempts=exc.attempts,
             )
         except InvestigationReportError as exc:
             return _append_error(
