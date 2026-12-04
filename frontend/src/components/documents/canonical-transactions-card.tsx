@@ -1,4 +1,11 @@
-import { AlertCircle, ChevronRight, Landmark, LoaderCircle, RefreshCw } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  Landmark,
+  LoaderCircle,
+  RefreshCw,
+} from "lucide-react";
 import { EmptyState } from "@/components/dashboard/empty-state";
 import { StatusBadge } from "@/components/dashboard/status-badge";
 import { Button } from "@/components/ui/button";
@@ -11,6 +18,8 @@ import {
 } from "@/components/ui/card";
 import type { BankTransaction } from "@/lib/api-client";
 import { formatCurrencyAmount } from "@/lib/formatters";
+
+export const CANONICAL_TRANSACTIONS_PAGE_SIZE = 50;
 
 function formatTransactionDate(value: string) {
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -36,22 +45,39 @@ function formatDirection(direction: BankTransaction["direction"]) {
 export interface CanonicalTransactionsCardProps {
   transactions: BankTransaction[];
   total: number;
+  page?: number;
   isLoading: boolean;
   isLoadingMore?: boolean;
   error: string | null;
+  onPageChange?: (nextPage: number) => void;
   onRetry?: () => void;
-  onLoadMore?: () => void;
 }
 
 export function CanonicalTransactionsCard({
   transactions,
   total,
+  page = 0,
   isLoading,
   isLoadingMore = false,
   error,
+  onPageChange,
   onRetry,
-  onLoadMore,
 }: CanonicalTransactionsCardProps) {
+  const effectiveTotal = Math.max(total, transactions.length);
+  const totalPages = Math.max(
+    1,
+    Math.ceil(effectiveTotal / CANONICAL_TRANSACTIONS_PAGE_SIZE),
+  );
+  const currentPage = Math.min(Math.max(page, 0), totalPages - 1);
+  const startIndex = currentPage * CANONICAL_TRANSACTIONS_PAGE_SIZE;
+  const endIndex = startIndex + CANONICAL_TRANSACTIONS_PAGE_SIZE;
+  const visibleTransactions = transactions.slice(startIndex, endIndex);
+  const showingRangeStart = visibleTransactions.length ? startIndex + 1 : 0;
+  const showingRangeEnd = startIndex + visibleTransactions.length;
+  const hasMultiplePages = totalPages > 1;
+  const canGoPrevious = currentPage > 0 && !isLoadingMore;
+  const canGoNext = currentPage + 1 < totalPages && !isLoadingMore;
+
   return (
     <Card className="rounded-xl border-border/80 py-0 shadow-xs">
       <CardHeader className="border-b border-border/70 px-5 py-4 sm:px-6">
@@ -63,12 +89,12 @@ export function CanonicalTransactionsCard({
             <CardDescription className="mt-1">
               {isLoading && transactions.length === 0
                 ? "Loading canonical bank transactions…"
-                : error
+                : error && transactions.length === 0
                   ? "Canonical bank transactions could not be loaded."
                   : `${total.toLocaleString()} canonical bank ${total === 1 ? "transaction" : "transactions"} linked to this document.`}
             </CardDescription>
           </div>
-          {!isLoading && !error ? (
+          {!isLoading && !(error && transactions.length === 0) ? (
             <StatusBadge
               status={`${total.toLocaleString()} ${total === 1 ? "record" : "records"}`}
             />
@@ -91,7 +117,7 @@ export function CanonicalTransactionsCard({
               />
             ))}
           </div>
-        ) : error ? (
+        ) : error && transactions.length === 0 ? (
           <div className="space-y-3">
             <div
               aria-live="polite"
@@ -119,6 +145,33 @@ export function CanonicalTransactionsCard({
           />
         ) : (
           <div className="space-y-4">
+            {error ? (
+              <div
+                aria-live="polite"
+                className="flex items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900"
+                role="alert"
+              >
+                <span>{error}</span>
+                {onRetry ? (
+                  <Button onClick={onRetry} size="sm" variant="outline">
+                    <RefreshCw aria-hidden="true" />
+                    Retry
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {isLoadingMore ? (
+              <div
+                aria-live="polite"
+                className="flex items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-950"
+                role="status"
+              >
+                <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" />
+                Loading canonical transactions for the next page…
+              </div>
+            ) : null}
+
             <div className="overflow-x-auto rounded-lg border border-border/70">
               <table className="w-full min-w-[760px] text-left text-xs">
                 <thead>
@@ -134,7 +187,7 @@ export function CanonicalTransactionsCard({
                   </tr>
                 </thead>
                 <tbody>
-                  {transactions.map((transaction) => (
+                  {visibleTransactions.map((transaction) => (
                     <tr
                       className="border-t border-border/60"
                       key={transaction.id}
@@ -182,30 +235,37 @@ export function CanonicalTransactionsCard({
               </table>
             </div>
 
-            {transactions.length < total && onLoadMore ? (
-              <div className="flex items-center justify-between gap-3">
+            {hasMultiplePages || visibleTransactions.length > 0 ? (
+              <div className="flex flex-col gap-3 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-xs text-muted-foreground">
-                  Showing {transactions.length.toLocaleString()} of{" "}
-                  {total.toLocaleString()} canonical transactions
+                  Showing {showingRangeStart.toLocaleString()}–
+                  {showingRangeEnd.toLocaleString()} of{" "}
+                  {effectiveTotal.toLocaleString()} canonical transactions · Page{" "}
+                  {(currentPage + 1).toLocaleString()} of{" "}
+                  {totalPages.toLocaleString()}
                 </p>
-                <Button
-                  disabled={isLoadingMore}
-                  onClick={onLoadMore}
-                  size="sm"
-                  variant="outline"
-                >
-                  {isLoadingMore ? (
-                    <LoaderCircle
-                      aria-hidden="true"
-                      className="animate-spin"
-                    />
-                  ) : (
-                    <ChevronRight aria-hidden="true" />
-                  )}
-                  {isLoadingMore
-                    ? "Loading transactions…"
-                    : "Load more transactions"}
-                </Button>
+                {hasMultiplePages && onPageChange ? (
+                  <div className="flex gap-2">
+                    <Button
+                      disabled={!canGoPrevious}
+                      onClick={() => onPageChange(currentPage - 1)}
+                      size="sm"
+                      variant="outline"
+                    >
+                      <ChevronLeft aria-hidden="true" />
+                      Previous
+                    </Button>
+                    <Button
+                      disabled={!canGoNext}
+                      onClick={() => onPageChange(currentPage + 1)}
+                      size="sm"
+                      variant="outline"
+                    >
+                      Next
+                      <ChevronRight aria-hidden="true" />
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>
