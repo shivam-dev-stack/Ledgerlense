@@ -989,6 +989,68 @@ export async function uploadDocument(file: File): Promise<DocumentMetadata> {
   return apiClient.postForm("documents/upload", formData);
 }
 
+export interface HealthCheckResponse {
+  status: string;
+}
+
+export interface DatabaseHealthResponse {
+  status: string;
+  database: string;
+}
+
+export interface GeneralRuntimeSettings {
+  application_name: string;
+  application_version: string;
+  environment: string | null;
+}
+
+export interface AiRuntimeSettings {
+  provider: string;
+  api_key_configured: boolean;
+  extraction_model: string;
+  investigation_model: string;
+  gemini_timeout_seconds: number;
+  investigation_timeout_seconds: number;
+  invoice_extraction_prompt_version: string;
+}
+
+export interface ProcessingRuntimeSettings {
+  supported_document_types: string[];
+  supported_file_extensions: string[];
+  max_upload_size_bytes: number;
+  pdf_text_extraction_available: boolean;
+  ocr_available: boolean;
+  ai_extraction_enabled: boolean;
+  invoice_total_tolerance: string;
+  investigation_max_findings: number;
+  investigation_max_tool_calls: number;
+}
+
+export interface StorageRuntimeSettings {
+  storage_backend: string;
+  upload_storage_configured: boolean;
+  data_retention_policy: string | null;
+}
+
+export interface RuntimeSettings {
+  general: GeneralRuntimeSettings;
+  ai: AiRuntimeSettings;
+  processing: ProcessingRuntimeSettings;
+  storage: StorageRuntimeSettings;
+}
+
+export function getApiHealth(): Promise<HealthCheckResponse> {
+  return apiClient.get("health");
+}
+
+export function getDatabaseHealth(): Promise<DatabaseHealthResponse> {
+  return apiClient.get("health/db");
+}
+
+export function getRuntimeSettings(): Promise<RuntimeSettings> {
+  return apiClient.get("settings");
+}
+
 export async function getDashboardData(): Promise<DashboardData> {
   const [invoices, transactions, runs, findings, investigations] =
     await Promise.all([

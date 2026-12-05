@@ -1,10 +1,5 @@
-import { ComingSoonPage } from "@/components/dashboard/coming-soon-page";
+import { SettingsDashboard } from "@/components/settings/settings-dashboard";
 
 export default function SettingsPage() {
-  return (
-    <ComingSoonPage
-      description="Manage workspace preferences and configuration."
-      title="Settings"
-    />
-  );
+  return <SettingsDashboard />;
 }
