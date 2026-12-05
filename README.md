@@ -6,6 +6,27 @@ LedgerLens is an AI-assisted financial investigation project for the Homingo Hac
 
 Phases 1–12A and the initial API-connected dashboard are implemented: the application and database foundation, synthetic evaluation dataset, document upload/extraction, canonical normalization, deterministic reconciliation with audited candidate review, evidence-backed deterministic anomaly detection, the evidence/audit read layer, a bounded LangGraph investigation API with deterministic retrieval of linked financial and reconciliation records, persisted JSON/Markdown investigation reports, and a frontend dashboard reading existing backend API data. The frontend supports document upload/listing, reconciliation run review, anomaly/finding review, and investigation create/list/detail; authentication is not implemented.
 
+
+## Screenshots
+
+### Dashboard
+![LedgerLens Dashboard](docs/screenshots/dashboard.png)
+
+### Document Management
+![Document Management](docs/screenshots/documents.png)
+
+### Bank Reconciliation
+![Reconciliation](docs/screenshots/reconciliation.png)
+
+### Anomaly Detection
+![Anomaly Detection](docs/screenshots/anomalies.png)
+
+### AI Investigations
+![AI Investigations](docs/screenshots/investigations.png)
+
+### Settings
+![Settings](docs/screenshots/settings.png)
+
 ## Generate the synthetic dataset
 
 From `backend/`, install the development dependencies and run:
