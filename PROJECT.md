@@ -10,8 +10,6 @@ It enables ordinary business operators to perform preliminary financial investig
 
 **Tagline:** Financial expertise, accessible to everyone.
 
-**Hackathon Track:** C1 — The $15-an-hour expert.
-
 ---
 
 ## 2. Problem Statement
@@ -150,7 +148,7 @@ Every finding should include:
 
 ## 6. MVP Scope
 
-The hackathon MVP is planned as one isolated synthetic demonstration dataset and a financial investigation workflow. Authentication and multi-tenancy are out of scope.
+The initial release is planned as one isolated synthetic demonstration dataset and a financial investigation workflow. Multi-tenancy is out of scope.
 
 ### Included
 
@@ -168,7 +166,7 @@ The hackathon MVP is planned as one isolated synthetic demonstration dataset and
 
 ### Explicitly Excluded
 
-To maintain a realistic hackathon scope, the following are not part of the initial MVP:
+To maintain a realistic initial scope, the following are not part of the first release:
 
 - Multi-tenant architecture.
 - User authentication and role management.
@@ -298,7 +296,7 @@ The MVP will be evaluated against the following criteria:
 
 ## 11. Demonstration Scenario
 
-The primary hackathon demonstration:
+Example end-to-end demonstration workflow:
 
 1. An office administrator uploads 30 supplier invoices and a bank statement.
 2. LedgerLens extracts and normalizes the financial information.
@@ -356,7 +354,7 @@ Potential future capabilities:
 - Audit and compliance reporting.
 - Integration with accounting platforms.
 
-These are future possibilities, not commitments for the hackathon MVP.
+These are future possibilities, not commitments for the initial release.
 
 ---
 

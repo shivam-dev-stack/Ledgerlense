@@ -39,7 +39,7 @@ Use a modular monolithic architecture.
 - Agent orchestration: LangGraph.
 - Validation: Pydantic v2.
 
-Do not introduce microservices for the hackathon MVP.
+Do not introduce microservices for the initial release.
 
 Do not introduce unnecessary infrastructure, services, or abstractions.
 
@@ -314,7 +314,7 @@ The interface should be understandable to non-technical business operators.
 - Do not expose internal system prompts or credentials.
 - Treat uploaded PDFs and CSVs as untrusted input.
 
-The hackathon MVP is scoped to one isolated synthetic demonstration dataset. Authentication and multi-tenancy are out of scope; the absence of authentication is not permission to expose real financial documents.
+The initial release is scoped to one isolated synthetic demonstration dataset. Multi-tenancy is out of scope; the absence of tenant isolation is not permission to expose real financial documents publicly.
 
 Do not interpret the absence of authentication as permission to expose real financial documents publicly.
 

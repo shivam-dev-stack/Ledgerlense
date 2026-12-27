@@ -379,7 +379,7 @@ Do not use real customer financial data in an unsecured deployment.
 
 ## Project Status
 
-**Working prototype — Homingo Hackathon**
+**Working prototype**
 
 LedgerLens demonstrates an end-to-end financial investigation workflow combining Clerk authentication, deterministic financial processing, structured AI extraction, anomaly detection, and evidence-backed investigation reporting.
 

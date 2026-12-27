@@ -548,7 +548,7 @@ Rules:
 2. Use a supported Node.js LTS release.
 3. Pin backend dependency versions.
 4. Maintain a frontend lockfile.
-5. Avoid automatic major dependency upgrades during the hackathon.
+5. Avoid automatic major dependency upgrades during active feature development.
 6. Document significant dependency changes.
 7. Test compatibility before upgrading core libraries.
 

@@ -578,7 +578,7 @@ Persist intermediate processing results where useful for recovery.
 
 ## 12. Security Architecture
 
-The hackathon MVP uses one seeded demo company and synthetic financial data.
+The initial deployment uses one seeded demo company and synthetic financial data.
 
 Security requirements:
 

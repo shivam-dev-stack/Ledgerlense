@@ -21,7 +21,7 @@ Implementation status is shown on each stage; remaining work is planned.
 9. **Evidence and audit layer — implemented:** Finding evidence carries typed record links, document-hash/extraction-version snapshots, verified PDF page citations, and CSV row provenance. Paginated evidence and filtered audit APIs project the existing finding, review, candidate, and run records; evidence rows are append-only through the ORM.
 10. **Supervised investigation and reporting:** Add LangGraph only after service boundaries are stable. Provide allowlisted tools, validated agent outputs, and reports based on verified database records.
 11. **Frontend and evaluation:** Build upload, status, findings, and evidence views; extend the synthetic dataset to measure categories not labeled in the current ground truth.
-12. **Demo deployment:** Configure and verify the smallest deployment needed for the hackathon. Do not add a worker, Redis, or other infrastructure without a demonstrated requirement.
+12. **Demo deployment:** Configure and verify the smallest deployment needed for demonstration. Do not add a worker, Redis, or other infrastructure without a demonstrated requirement.
 
 ## Financial and data integrity gates
 
