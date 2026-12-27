@@ -15,6 +15,7 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.auth.clerk import get_current_user
 from app.core.config import Settings, get_settings
 from app.db.base import Base
 from app.db.session import get_db
@@ -27,6 +28,7 @@ from app.models import (
     Invoice,
     PaymentAllocation,
     ReconciliationCandidate,
+    User,
     Vendor,
 )
 from app.schemas.reconciliation import AllocationCreate, CandidateReviewRequest
@@ -56,6 +58,14 @@ def api_database(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
             yield db
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=uuid4(),
+        clerk_user_id="clerk_test_user",
+        email="tester@ledgerlens.test",
+        first_name="Test",
+        last_name="User",
+        is_active=True,
+    )
     app.dependency_overrides[get_settings] = lambda: Settings(
         postgres_db="test",
         postgres_user="test",

@@ -2,7 +2,7 @@ import json
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -12,11 +12,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.api.v1.documents import get_document_storage
+from app.auth.clerk import get_current_user
 from app.core.config import Settings, get_settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
-from app.models import Document
+from app.models import Document, User
 from app.services import pdf_extraction
 from app.storage.local import LocalFileStorage
 from scripts.generate_synthetic_data import generate_dataset
@@ -45,6 +46,14 @@ def extraction_storage(tmp_path: Path) -> Iterator[LocalFileStorage]:
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_document_storage] = lambda: storage
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=uuid4(),
+        clerk_user_id="clerk_test_user",
+        email="tester@ledgerlens.test",
+        first_name="Test",
+        last_name="User",
+        is_active=True,
+    )
     app.dependency_overrides[get_settings] = lambda: Settings(
         postgres_db="test",
         postgres_user="test",

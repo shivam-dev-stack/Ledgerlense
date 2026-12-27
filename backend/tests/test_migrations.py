@@ -37,7 +37,37 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
                 "payment_allocations",
                 "reconciliation_candidates",
                 "reconciliation_runs",
+                "users",
                 "vendors",
+            }
+            user_columns = {
+                column["name"]: column
+                for column in inspector.get_columns("users")
+            }
+            assert {
+                "id",
+                "clerk_user_id",
+                "email",
+                "first_name",
+                "last_name",
+                "image_url",
+                "is_active",
+                "created_at",
+                "updated_at",
+            } <= set(user_columns)
+            assert user_columns["clerk_user_id"]["nullable"] is False
+            assert user_columns["email"]["nullable"] is False
+            assert user_columns["is_active"]["nullable"] is False
+            assert "uq_users_clerk_user_id" in {
+                constraint["name"]
+                for constraint in inspector.get_unique_constraints("users")
+            }
+            assert {
+                "ck_users_clerk_user_id_nonempty",
+                "ck_users_email_nonempty",
+            } <= {
+                constraint["name"]
+                for constraint in inspector.get_check_constraints("users")
             }
             investigation_columns = {
                 column["name"]: column
@@ -347,7 +377,7 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
             version = connection.scalar(
                 text("SELECT version_num FROM alembic_version")
             )
-            assert version == "c91a6b40d3e2"
+            assert version == "d7f4e2a91b30"
             command.downgrade(config, "e2f8c1a94b70")
             downgraded_columns = {
                 column["name"]
@@ -355,6 +385,7 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
             }
             assert "evidence_type" not in downgraded_columns
             assert "reconciliation_run_id" not in downgraded_columns
+            assert "users" not in inspect(connection).get_table_names()
             assert "investigations" not in inspect(connection).get_table_names()
             assert "investigation_report_versions" not in inspect(
                 connection
@@ -362,6 +393,6 @@ def test_canonical_financial_migration_applies_after_document_extractions() -> N
             command.upgrade(config, "head")
             assert connection.scalar(
                 text("SELECT version_num FROM alembic_version")
-            ) == "c91a6b40d3e2"
+            ) == "d7f4e2a91b30"
     finally:
         engine.dispose()

@@ -530,6 +530,18 @@ export interface DocumentNormalizationResult {
   results: NormalizationRowResult[];
 }
 
+export interface AuthenticatedUser {
+  id: string;
+  clerk_user_id: string;
+  email: string;
+  first_name: string | null;
+  last_name: string | null;
+  image_url: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -552,13 +564,47 @@ function getApiBaseUrl(): string {
   return "/backend";
 }
 
+type AuthTokenProvider = () => Promise<string | null>;
+
+let authTokenProvider: AuthTokenProvider | null = null;
+let authReadyPromise: Promise<void> | null = null;
+
+export function setAuthTokenProvider(provider: AuthTokenProvider | null) {
+  authTokenProvider = provider;
+}
+
+export function setAuthReadyPromise(promise: Promise<void> | null) {
+  authReadyPromise = promise;
+}
+
+async function buildRequestHeaders(
+  initHeaders?: HeadersInit,
+  accept = "application/json",
+): Promise<Headers> {
+  const headers = new Headers(initHeaders);
+  if (!headers.has("Accept")) {
+    headers.set("Accept", accept);
+  }
+  if (!headers.has("Authorization")) {
+    if (authReadyPromise) {
+      await authReadyPromise;
+    }
+    if (authTokenProvider) {
+      const token = await authTokenProvider();
+      if (token) {
+        headers.set("Authorization", `Bearer ${token}`);
+      }
+    }
+  }
+  return headers;
+}
+
 async function request<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
   const normalizedPath = path.replace(/^\/+/, "");
-  const headers = new Headers(init?.headers);
-  headers.set("Accept", "application/json");
+  const headers = await buildRequestHeaders(init?.headers, "application/json");
   const apiBaseUrl = getApiBaseUrl();
   let response: Response;
 
@@ -780,11 +826,12 @@ export async function getInvestigationReportMarkdown(
 ): Promise<string> {
   const apiBaseUrl = getApiBaseUrl();
   const path = `investigations/${encodeURIComponent(investigationId)}/report/markdown`;
+  const headers = await buildRequestHeaders(undefined, "text/markdown");
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl}/${path}`, {
       method: "GET",
-      headers: { Accept: "text/markdown" },
+      headers,
     });
   } catch {
     throw new Error(
@@ -1049,6 +1096,10 @@ export function getDatabaseHealth(): Promise<DatabaseHealthResponse> {
 
 export function getRuntimeSettings(): Promise<RuntimeSettings> {
   return apiClient.get("settings");
+}
+
+export function getAuthenticatedUser(): Promise<AuthenticatedUser> {
+  return apiClient.get("auth/me");
 }
 
 export async function getDashboardData(): Promise<DashboardData> {

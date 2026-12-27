@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.auth.clerk import get_current_user
 from app.core.config import Settings, get_settings
 from app.db.base import Base
 from app.db.session import get_db
@@ -29,6 +30,7 @@ from app.models import (
     PaymentAllocation,
     ReconciliationCandidate,
     ReconciliationRun,
+    User,
     Vendor,
 )
 from app.schemas.anomaly import AnomalyDetectionRequest, FindingStatusUpdate
@@ -66,6 +68,14 @@ def api_database(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
             yield db
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=uuid4(),
+        clerk_user_id="clerk_test_user",
+        email="tester@ledgerlens.test",
+        first_name="Test",
+        last_name="User",
+        is_active=True,
+    )
     app.dependency_overrides[get_settings] = lambda: Settings(
         postgres_db="test",
         postgres_user="test",
@@ -694,7 +704,10 @@ async def test_anomaly_api_filters_status_and_run_listing(
 
 
 @pytest.mark.anyio
-async def test_invalid_detection_amount_tolerance_is_rejected() -> None:
+async def test_invalid_detection_amount_tolerance_is_rejected(
+    api_database: sessionmaker[Session],
+) -> None:
+    assert api_database is not None
     async with await _api_client() as client:
         response = await client.post(
             "/api/v1/anomalies/detect",

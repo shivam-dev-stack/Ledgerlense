@@ -30,6 +30,9 @@ registerHooks({
     if (specifier === "next/navigation") {
       return { shortCircuit: true, url: "virtual:next-navigation" };
     }
+    if (specifier === "@clerk/nextjs") {
+      return { shortCircuit: true, url: "virtual:clerk-nextjs" };
+    }
     if (specifier.startsWith("@/")) {
       const target = resolveTsFile(path.join(srcRoot, specifier.slice(2)));
       if (target) {
@@ -62,6 +65,20 @@ registerHooks({
         shortCircuit: true,
         source:
           'export function usePathname() { return "/"; } export function useRouter() { return { push() {}, replace() {} }; } export function useParams() { return {}; } export function redirect() {}',
+      };
+    }
+    if (url === "virtual:clerk-nextjs") {
+      globalThis.__ledgerlensTestReact = React;
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `
+          const React = globalThis.__ledgerlensTestReact;
+          export function UserButton() { return null; }
+          export function useUser() { return { isLoaded: true, isSignedIn: true, user: null }; }
+          export function useAuth() { return { isLoaded: true, isSignedIn: true, getToken: async () => null }; }
+          export function useClerk() { return { signOut: async () => {} }; }
+        `,
       };
     }
     if (url.endsWith(".ts") || url.endsWith(".tsx")) {

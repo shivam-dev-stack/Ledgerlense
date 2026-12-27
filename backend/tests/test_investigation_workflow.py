@@ -15,6 +15,7 @@ from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.auth.clerk import get_current_user
 from app.core.config import Settings, get_settings
 from app.db.base import Base
 from app.db.session import get_db
@@ -38,6 +39,7 @@ from app.models import (
     PaymentAllocation,
     ReconciliationCandidate,
     ReconciliationRun,
+    User,
     Vendor,
 )
 from app.schemas.investigation import (
@@ -128,6 +130,14 @@ def investigation_db(
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=uuid4(),
+        clerk_user_id="clerk_test_user",
+        email="tester@ledgerlens.test",
+        first_name="Test",
+        last_name="User",
+        is_active=True,
+    )
     try:
         yield factory, settings
     finally:

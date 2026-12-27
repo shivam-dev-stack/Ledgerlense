@@ -1,11 +1,15 @@
 import asyncio
 from pathlib import Path
 
+from uuid import uuid4
+
 import httpx
 from pydantic import SecretStr
 
+from app.auth.clerk import get_current_user
 from app.core.config import Settings, get_settings
 from app.main import app
+from app.models.user import User
 
 
 def test_settings_endpoint_exposes_safe_runtime_metadata_without_secrets(
@@ -28,6 +32,14 @@ def test_settings_endpoint_exposes_safe_runtime_metadata_without_secrets(
 
     async def exercise(custom_settings: Settings) -> tuple[int, dict, str]:
         app.dependency_overrides[get_settings] = lambda: custom_settings
+        app.dependency_overrides[get_current_user] = lambda: User(
+            id=uuid4(),
+            clerk_user_id="clerk_test_user",
+            email="tester@ledgerlens.test",
+            first_name="Test",
+            last_name="User",
+            is_active=True,
+        )
         try:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),

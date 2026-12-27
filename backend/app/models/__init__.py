@@ -18,6 +18,7 @@ from app.models.reconciliation import (
     ReconciliationCandidate,
     ReconciliationRun,
 )
+from app.models.user import User
 from app.models.vendor import Vendor
 
 __all__ = [
@@ -38,5 +39,6 @@ __all__ = [
     "PaymentAllocation",
     "ReconciliationCandidate",
     "ReconciliationRun",
+    "User",
     "Vendor",
 ]

@@ -214,8 +214,8 @@ LedgerLens is currently a working prototype, not a production SaaS deployment.
 
 Known limitations include:
 
-- Authentication and user management are not implemented.
-- Multi-tenancy and organization-level data isolation are not implemented.
+- Multi-tenancy and organization-level data isolation are not implemented yet.
+- Role-based access control (RBAC) is not implemented yet.
 - OCR is not integrated for scanned PDFs.
 - Investigation creation runs synchronously; background job processing is not implemented.
 - PDF report export is not implemented.
@@ -247,7 +247,7 @@ Copy the example environment file:
 cp .env.example .env
 ```
 
-Configure your PostgreSQL connection and Gemini API key in the backend environment.
+Configure your PostgreSQL connection, Gemini API key, and Clerk authentication settings (see [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md)).
 
 Never commit API keys or production credentials.
 
@@ -315,10 +315,16 @@ Configure the frontend environment using the provided `.env.example` file:
 cp .env.example .env.local
 ```
 
-Set the backend API origin:
+Set the backend API origin and Clerk frontend keys (see [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md)):
 
 ```env
 NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
+CLERK_SECRET_KEY=sk_test_...
+NEXT_PUBLIC_CLERK_SIGN_IN_URL=/sign-in
+NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
+NEXT_PUBLIC_CLERK_AFTER_SIGN_IN_URL=/dashboard
+NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL=/dashboard
 ```
 
 Start the development server:
@@ -367,7 +373,7 @@ Run the available TypeScript, lint, and production build checks using the script
 - Financial amounts use decimal arithmetic.
 - Uploaded documents are stored separately from the frontend.
 - Evidence references preserve source provenance.
-- The current prototype does not provide production-grade tenant isolation or authentication.
+- Clerk JWT verification protects backend API routes and synchronizes authenticated users to PostgreSQL, while multi-tenancy and organization-level isolation are planned for the next phase.
 
 Do not use real customer financial data in an unsecured deployment.
 
@@ -375,9 +381,9 @@ Do not use real customer financial data in an unsecured deployment.
 
 **Working prototype — Homingo Hackathon**
 
-LedgerLens demonstrates an end-to-end financial investigation workflow combining deterministic financial processing, structured AI extraction, anomaly detection, and evidence-backed investigation reporting.
+LedgerLens demonstrates an end-to-end financial investigation workflow combining Clerk authentication, deterministic financial processing, structured AI extraction, anomaly detection, and evidence-backed investigation reporting.
 
-The next engineering milestones include authentication, multi-tenant architecture, stronger access controls, background processing, and production-grade data security.
+The next engineering milestones include multi-tenant architecture, organization roles and RBAC, background processing, and production-grade data security.
 
 ---
 
